@@ -1,0 +1,51 @@
+:root {
+  /* Surface & Border */
+  --fc-canvas: #F8F9FE;
+  --fc-card: #FFFFFF;
+  --fc-border: #ECEEF8;
+
+  /* Brand Indigo */
+  --fc-primary: #6C5CE7;
+  --fc-primary-hover: #5A4AD1;
+  --fc-primary-soft: #EFEBFD;
+
+  /* Semantic Status */
+  --fc-success: #10B981;
+  --fc-warning: #FFB800;
+  --fc-danger: #FF6B6B;
+  --fc-sky: #38BDF8;
+
+  /* Typography */
+  --fc-font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  --fc-font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --fc-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Radii & Shadows */
+  --fc-radius-md: 0.75rem;
+  --fc-radius-lg: 1rem;
+  --fc-shadow-card: 0 4px 20px -2px rgba(108, 92, 231, 0.06);
+}
+
+html,
+body {
+  background-color: var(--fc-canvas);
+  font-family: var(--fc-font-sans);
+  color: #1e1b4b;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--fc-font-display);
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--fc-font-mono);
+}

@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+out/
+.vite/
+*.tsbuildinfo
+
+# Environment files
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Firebase & Cloud credentials
+firebase-service-account.json
+*-firebase-adminsdk-*.json
+service-account*.json
+.firebase/
+
+# Logs & caches
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.eslintcache
+coverage/
+.turbo/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

@@ -1,0 +1,4 @@
+{
+  "extends": "@fun-code/config/tsconfig.react.json",
+  "include": ["src", "tailwind.preset.d.ts"]
+}

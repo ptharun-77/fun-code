@@ -1,0 +1,164 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasTenantAccess(tenantId) {
+      return isAuthenticated() && (
+        request.auth.token.tenantId == tenantId ||
+        (request.auth.token.tenants is list && tenantId in request.auth.token.tenants)
+      );
+    }
+
+    function isPublicPublishedProblemData(data) {
+      return data.isPublic == true &&
+        data.status == 'PUBLISHED' &&
+        data.visibility == 'PUBLIC';
+    }
+
+    function isNotRevokedCertificate(data) {
+      return !('revokedAt' in data) || data.revokedAt == null;
+    }
+
+    // 1. User's own profile
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+
+      // 2a. User-scoped notifications subcollection
+      match /notifications/{notificationId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+    }
+
+    // Tenant-scoped student profile (own profile + matching tenant claim only)
+    match /studentProfiles/{profileId} {
+      allow read: if isAuthenticated() &&
+        resource.data.userId == request.auth.uid &&
+        hasTenantAccess(resource.data.tenantId);
+      allow write: if false;
+    }
+
+    // 2b. Top-level notifications (own notifications + matching tenant claim only)
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() &&
+        resource.data.userId == request.auth.uid &&
+        hasTenantAccess(resource.data.tenantId);
+      allow write: if false;
+    }
+
+    // 3. Public published problems (never private or draft problems)
+    match /problems/{problemId} {
+      allow read: if isAuthenticated() && isPublicPublishedProblemData(resource.data);
+      allow write: if false;
+    }
+
+    // Public problem statements/samples only when parent problem is public & published
+    match /problemVersions/{versionId} {
+      allow read: if isAuthenticated() &&
+        exists(/databases/$(database)/documents/problems/$(resource.data.problemId)) &&
+        isPublicPublishedProblemData(
+          get(/databases/$(database)/documents/problems/$(resource.data.problemId)).data
+        );
+      allow write: if false;
+    }
+
+    // 4. Public certificate verification (authenticated reads for non-revoked public certificates)
+    match /certificates/{certificateId} {
+      allow read: if isAuthenticated() &&
+        resource.data.isPublic == true &&
+        isNotRevokedCertificate(resource.data);
+      allow write: if false;
+    }
+
+    // Explicitly deny server-only & private collections
+    match /testSuites/{suiteId} {
+      allow read, write: if false;
+
+      match /{subcollection=**} {
+        allow read, write: if false;
+      }
+    }
+
+    match /hiddenTestCases/{caseId} {
+      allow read, write: if false;
+    }
+
+    match /submissions/{submissionId} {
+      allow read, write: if false;
+
+      match /{subcollection=**} {
+        allow read, write: if false;
+      }
+    }
+
+    match /tenants/{tenantId} {
+      allow read, write: if false;
+
+      match /{subcollection=**} {
+        allow read, write: if false;
+      }
+    }
+
+    match /memberships/{membershipId} {
+      allow read, write: if false;
+    }
+
+    match /skillSnapshots/{snapshotId} {
+      allow read, write: if false;
+    }
+
+    match /assignments/{assignmentId} {
+      allow read, write: if false;
+    }
+
+    match /assessments/{assessmentId} {
+      allow read, write: if false;
+    }
+
+    match /contests/{contestId} {
+      allow read, write: if false;
+    }
+
+    match /aiSessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    match /aiMessages/{messageId} {
+      allow read, write: if false;
+    }
+
+    match /activityEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /growthEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read, write: if false;
+    }
+
+    match /usageEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /tenantUsage/{usageId} {
+      allow read, write: if false;
+    }
+
+    // Deny-by-default catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

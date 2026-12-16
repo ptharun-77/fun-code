@@ -1,0 +1,67 @@
+export type RateLimitRouteClass = 'auth' | 'submit' | 'ai' | 'default';
+
+export interface RateLimitRuleConfig {
+  limit: number;
+  windowSeconds: number;
+}
+
+export interface ApiEnvConfig {
+  port: number;
+  corsOrigin: string;
+  redisUrl: string;
+  firebaseProjectId: string;
+  storageAdapter: string;
+  emailAdapter: string;
+  idempotencyTtlSeconds: number;
+  rateLimits: Record<RateLimitRouteClass, RateLimitRuleConfig>;
+}
+
+function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
+export function getApiEnv(): ApiEnvConfig {
+  return {
+    port: parsePositiveInt(process.env['PORT'], 3001),
+    corsOrigin: process.env['CORS_ORIGIN'] ?? 'http://localhost:5173',
+    redisUrl: process.env['REDIS_URL'] ?? 'redis://localhost:6379',
+    firebaseProjectId: process.env['FIREBASE_PROJECT_ID'] ?? '',
+    storageAdapter: process.env['STORAGE_ADAPTER'] ?? 'local',
+    emailAdapter: process.env['EMAIL_ADAPTER'] ?? 'console',
+    idempotencyTtlSeconds: parsePositiveInt(
+      process.env['IDEMPOTENCY_TTL_SECONDS'],
+      86400,
+    ),
+    rateLimits: {
+      auth: {
+        limit: parsePositiveInt(process.env['RATE_LIMIT_AUTH_MAX'], 20),
+        windowSeconds: parsePositiveInt(
+          process.env['RATE_LIMIT_AUTH_WINDOW_SEC'],
+          60,
+        ),
+      },
+      submit: {
+        limit: parsePositiveInt(process.env['RATE_LIMIT_SUBMIT_MAX'], 30),
+        windowSeconds: parsePositiveInt(
+          process.env['RATE_LIMIT_SUBMIT_WINDOW_SEC'],
+          60,
+        ),
+      },
+      ai: {
+        limit: parsePositiveInt(process.env['RATE_LIMIT_AI_MAX'], 15),
+        windowSeconds: parsePositiveInt(
+          process.env['RATE_LIMIT_AI_WINDOW_SEC'],
+          60,
+        ),
+      },
+      default: {
+        limit: parsePositiveInt(process.env['RATE_LIMIT_DEFAULT_MAX'], 120),
+        windowSeconds: parsePositiveInt(
+          process.env['RATE_LIMIT_DEFAULT_WINDOW_SEC'],
+          60,
+        ),
+      },
+    },
+  };
+}

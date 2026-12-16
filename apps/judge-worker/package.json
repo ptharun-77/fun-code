@@ -1,0 +1,27 @@
+{
+  "name": "@fun-code/judge-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fun-code/contracts": "workspace:*",
+    "@fun-code/validation": "workspace:*",
+    "bullmq": "^5.45.2",
+    "ioredis": "^5.5.0"
+  },
+  "devDependencies": {
+    "@fun-code/config": "workspace:*",
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

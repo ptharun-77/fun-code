@@ -1,0 +1,28 @@
+{
+  "name": "@fun-code/config",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./tsconfig.base.json": "./tsconfig.base.json",
+    "./tsconfig.node.json": "./tsconfig.node.json",
+    "./tsconfig.nestjs.json": "./tsconfig.nestjs.json",
+    "./tsconfig.react.json": "./tsconfig.react.json",
+    "./eslint": "./eslint.config.mjs"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "echo \"@fun-code/config has no TypeScript sources\"",
+    "build": "echo \"@fun-code/config has no build step\"",
+    "test": "echo \"@fun-code/config has no tests\""
+  },
+  "dependencies": {
+    "@eslint/js": "^9.22.0",
+    "eslint": "^9.22.0",
+    "globals": "^16.0.0",
+    "typescript-eslint": "^8.26.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}

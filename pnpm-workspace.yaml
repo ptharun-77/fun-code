@@ -1,0 +1,10 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+
+allowBuilds:
+  '@firebase/util': true
+  '@scarf/scarf': false
+  esbuild: true
+  msgpackr-extract: true
+  protobufjs: true

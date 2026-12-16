@@ -1,0 +1,42 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: funcode-redis
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Firebase Local Emulator Suite placeholder (Auth, Firestore, Storage, Emulator UI)
+  # Start with: docker compose -f infra/docker/docker-compose.yml --profile emulators up -d
+  firebase-emulator:
+    image: node:22-alpine
+    container_name: funcode-firebase-emulator
+    profiles:
+      - emulators
+    working_dir: /firebase
+    ports:
+      - '4000:4000' # Emulator UI
+      - '8080:8080' # Firestore
+      - '9099:9099' # Auth
+      - '9199:9199' # Storage
+    environment:
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-fun-code-local}
+    volumes:
+      - ./firebase:/firebase
+    command:
+      [
+        'sh',
+        '-c',
+        'npx --yes firebase-tools emulators:start --project "${FIREBASE_PROJECT_ID:-fun-code-local}"',
+      ]
+
+volumes:
+  redis_data:

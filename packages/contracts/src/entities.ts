@@ -1,0 +1,275 @@
+import {
+  AccountStatus,
+  AiMessageRole,
+  AssessmentType,
+  AssignmentStatus,
+  ContestStatus,
+  DifficultyLevel,
+  ProblemStatus,
+  ProblemVisibility,
+  ProgrammingLanguage,
+  Role,
+  SubmissionStatus,
+  TenantStatus,
+  Verdict,
+} from './enums.js';
+
+export interface BaseEntity {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TenantScopedEntity extends BaseEntity {
+  tenantId: string;
+}
+
+export interface User extends BaseEntity {
+  email: string;
+  displayName: string;
+  avatarUrl?: string;
+  status: AccountStatus;
+  globalRole?: Role;
+  defaultTenantId?: string;
+  lastLoginAt?: string;
+}
+
+export interface Tenant extends BaseEntity {
+  name: string;
+  slug: string;
+  status: TenantStatus;
+  domain?: string;
+  logoUrl?: string;
+  plan: string;
+  settings: Record<string, unknown>;
+}
+
+export interface Membership extends TenantScopedEntity {
+  userId: string;
+  role: Role;
+  status: AccountStatus;
+  department?: string;
+  invitedBy?: string;
+  joinedAt?: string;
+}
+
+export interface StudentProfile extends TenantScopedEntity {
+  userId: string;
+  rollNumber?: string;
+  batch?: string;
+  graduationYear?: number;
+  department?: string;
+  bio?: string;
+  preferredLanguage?: ProgrammingLanguage;
+  skills: string[];
+  xpTotal: number;
+  streakDays: number;
+}
+
+export interface Problem extends TenantScopedEntity {
+  slug: string;
+  title: string;
+  difficulty: DifficultyLevel;
+  visibility: ProblemVisibility;
+  status: ProblemStatus;
+  tags: string[];
+  currentVersionId?: string;
+  authorId: string;
+  isPublic: boolean;
+  publishedAt?: string;
+}
+
+export interface SampleTestCase {
+  input: string;
+  expectedOutput: string;
+  explanation?: string;
+}
+
+export interface ProblemVersion extends TenantScopedEntity {
+  problemId: string;
+  versionNumber: number;
+  statementMarkdown: string;
+  inputFormat: string;
+  outputFormat: string;
+  constraintsMarkdown: string;
+  sampleTestCases: SampleTestCase[];
+  supportedLanguages: string[];
+  starterCodeByLanguage: Record<string, string>;
+  timeLimitMs: number;
+  memoryLimitMb: number;
+  createdBy: string;
+}
+
+export interface TestCaseDefinition {
+  id: string;
+  input: string;
+  expectedOutput: string;
+  isHidden: boolean;
+  weight: number;
+}
+
+/**
+ * Server-only test suite entity. Must never be exposed to client reads or public APIs.
+ */
+export interface TestSuite extends TenantScopedEntity {
+  readonly serverOnly: true;
+  problemId: string;
+  problemVersionId: string;
+  testCases: TestCaseDefinition[];
+  totalWeight: number;
+  createdBy: string;
+}
+
+export interface Submission extends TenantScopedEntity {
+  userId: string;
+  problemId: string;
+  problemVersionId: string;
+  languageId: string;
+  sourceCode: string;
+  status: SubmissionStatus;
+  verdict?: Verdict;
+  score: number;
+  passedTestCount: number;
+  totalTestCount: number;
+  executionTimeMs?: number;
+  memoryUsedKb?: number;
+  compileOutput?: string;
+  errorMessage?: string;
+  contestId?: string;
+  assignmentId?: string;
+  assessmentId?: string;
+  queuedAt: string;
+  completedAt?: string;
+}
+
+export interface SkillSnapshot extends TenantScopedEntity {
+  userId: string;
+  capturedAt: string;
+  overallScore: number;
+  topicScores: Record<string, number>;
+  solvedByDifficulty: Record<DifficultyLevel, number>;
+  recentVerdicts: Partial<Record<Verdict, number>>;
+}
+
+export interface Assignment extends TenantScopedEntity {
+  title: string;
+  description: string;
+  problemIds: string[];
+  batch?: string;
+  dueAt: string;
+  status: AssignmentStatus;
+  createdBy: string;
+}
+
+export interface Assessment extends TenantScopedEntity {
+  title: string;
+  description: string;
+  type: AssessmentType;
+  problemIds: string[];
+  durationMinutes: number;
+  startsAt: string;
+  endsAt: string;
+  proctored: boolean;
+  status: AssignmentStatus;
+  createdBy: string;
+}
+
+export interface Contest extends TenantScopedEntity {
+  title: string;
+  slug: string;
+  description: string;
+  problemIds: string[];
+  startsAt: string;
+  endsAt: string;
+  status: ContestStatus;
+  isRated: boolean;
+  visibility: ProblemVisibility;
+  createdBy: string;
+}
+
+export interface AiSession extends TenantScopedEntity {
+  userId: string;
+  problemId?: string;
+  submissionId?: string;
+  title: string;
+  model: string;
+  messageCount: number;
+  lastMessageAt?: string;
+}
+
+export interface AiMessage extends TenantScopedEntity {
+  sessionId: string;
+  userId: string;
+  role: AiMessageRole;
+  content: string;
+  tokenCount?: number;
+}
+
+export interface ActivityEvent extends TenantScopedEntity {
+  userId: string;
+  eventType: string;
+  resourceType: string;
+  resourceId: string;
+  metadata: Record<string, unknown>;
+  occurredAt: string;
+}
+
+export interface GrowthEvent extends TenantScopedEntity {
+  userId: string;
+  metric: string;
+  delta: number;
+  newValue: number;
+  sourceEventId: string;
+  occurredAt: string;
+}
+
+export interface Certificate extends TenantScopedEntity {
+  userId: string;
+  recipientName: string;
+  title: string;
+  verificationCode: string;
+  isPublic: boolean;
+  issuedAt: string;
+  expiresAt?: string;
+  storageKey?: string;
+  revokedAt?: string;
+}
+
+export interface AuditLog extends TenantScopedEntity {
+  actorId: string;
+  actorRole: Role;
+  action: string;
+  targetType: string;
+  targetId: string;
+  ipAddress?: string;
+  userAgent?: string;
+  changes?: Record<string, unknown>;
+  occurredAt: string;
+}
+
+export interface UsageEvent extends TenantScopedEntity {
+  actorId?: string;
+  usageType: string;
+  quantity: number;
+  unit: string;
+  idempotencyKey: string;
+  metadata: Record<string, unknown>;
+  occurredAt: string;
+}
+
+export interface TenantUsage extends TenantScopedEntity {
+  periodKey: string;
+  submissionsCount: number;
+  aiRequestsCount: number;
+  storageBytesUsed: number;
+  activeUsersCount: number;
+  computeSecondsUsed: number;
+}
+
+export interface UserNotification extends TenantScopedEntity {
+  userId: string;
+  title: string;
+  message: string;
+  read: boolean;
+  readAt?: string;
+}
