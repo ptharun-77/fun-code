@@ -15,11 +15,13 @@ export interface ConnectionReadyEventPayload {
 export interface SubmissionStatusEventPayload {
   submissionId: string;
   tenantId: string;
+  userId?: string;
   status: SubmissionStatus;
   verdict?: Verdict;
   updatedAt: string;
   executionTimeMs?: number;
   memoryUsedKb?: number;
+  errorMessage?: string;
 }
 
 export interface NotificationEventPayload {

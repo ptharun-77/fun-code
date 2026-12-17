@@ -20,16 +20,22 @@ import { IdentityAuthModule } from './modules/identity-auth/identity-auth.module
 import { IntelligenceModule } from './modules/intelligence/intelligence.module';
 import { LearningModule } from './modules/learning/learning.module';
 import { PlatformOpsModule } from './modules/platform-ops/platform-ops.module';
+import { RuntimeRegistryModule } from './modules/runtime-registry/runtime-registry.module';
+import { SubmissionsModule } from './modules/submissions/submissions.module';
 import { TenantsModule } from './modules/tenants/tenants.module';
-import { QueueService } from './queue/queue.service';
-import { RealtimeGateway } from './realtime/realtime.gateway';
+import { QueueModule } from './queue/queue.module';
+import { RealtimeModule } from './realtime/realtime.module';
 
 @Module({
   imports: [
     CommonModule,
+    QueueModule,
+    RealtimeModule,
     PlatformOpsModule,
     IdentityAuthModule,
     TenantsModule,
+    RuntimeRegistryModule,
+    SubmissionsModule,
     ContentModule,
     AcademicsModule,
     AiModule,
@@ -43,8 +49,6 @@ import { RealtimeGateway } from './realtime/realtime.gateway';
   ],
   controllers: [AppController],
   providers: [
-    QueueService,
-    RealtimeGateway,
     {
       provide: APP_FILTER,
       useClass: HttpExceptionFilter,

@@ -1,15 +1,16 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
-import { Queue } from 'bullmq';
-import IORedis from 'ioredis';
 import {
-  BackgroundJobPayload,
-  JudgeSubmissionJobPayload,
+  type BackgroundJobPayload,
+  type JudgeSubmissionJobPayload,
   QueueName,
 } from '@fun-code/contracts';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Queue } from 'bullmq';
+import IORedis from 'ioredis';
 import { getApiEnv } from '../config/env';
 
 @Injectable()
 export class QueueService implements OnModuleDestroy {
+  private readonly logger = new Logger(QueueService.name);
   public readonly connection: IORedis;
   public readonly judgeQueue: Queue<JudgeSubmissionJobPayload>;
   public readonly backgroundQueue: Queue<BackgroundJobPayload>;
@@ -19,7 +20,14 @@ export class QueueService implements OnModuleDestroy {
     this.connection = new IORedis(env.redisUrl, {
       maxRetriesPerRequest: null,
       lazyConnect: true,
+      enableOfflineQueue: false,
+      connectTimeout: 1000,
     });
+
+    this.connection.on('error', (error: Error) => {
+      this.logger.warn(`BullMQ Redis connection warning: ${error.message}`);
+    });
+
     this.judgeQueue = new Queue<JudgeSubmissionJobPayload>(
       QueueName.JUDGE_SUBMISSIONS,
       { connection: this.connection },
@@ -31,8 +39,14 @@ export class QueueService implements OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    await this.judgeQueue.close();
-    await this.backgroundQueue.close();
-    await this.connection.quit();
+    try {
+      await this.judgeQueue.close();
+      await this.backgroundQueue.close();
+      if (this.connection.status !== 'end') {
+        await this.connection.quit();
+      }
+    } catch {
+      this.connection.disconnect();
+    }
   }
 }
