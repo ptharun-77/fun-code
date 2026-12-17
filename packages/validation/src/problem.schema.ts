@@ -95,6 +95,13 @@ export const languageRuntimeConfigSchema = z
   })
   .strict();
 
+export const updateRuntimeStatusSchema = z
+  .object({
+    enabled: z.boolean(),
+    reason: z.string().trim().min(3).max(500).optional(),
+  })
+  .strict();
+
 export type CreateProblemInput = z.infer<typeof createProblemSchema>;
 export type UpdateProblemInput = z.infer<typeof updateProblemSchema>;
 export type CreateProblemVersionInput = z.infer<
@@ -104,4 +111,7 @@ export type CreateTestSuiteInput = z.infer<typeof createTestSuiteSchema>;
 export type UpdateTestSuiteInput = z.infer<typeof updateTestSuiteSchema>;
 export type LanguageRuntimeConfigInput = z.infer<
   typeof languageRuntimeConfigSchema
+>;
+export type UpdateRuntimeStatusInput = z.infer<
+  typeof updateRuntimeStatusSchema
 >;

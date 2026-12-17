@@ -36,11 +36,13 @@ export const submissionStatusEventSchema = z
   .object({
     submissionId: nonEmptyStringSchema,
     tenantId: nonEmptyStringSchema,
+    userId: nonEmptyStringSchema.optional(),
     status: z.nativeEnum(SubmissionStatus),
     verdict: z.nativeEnum(Verdict).optional(),
     updatedAt: isoDatetimeSchema,
     executionTimeMs: z.number().nonnegative().optional(),
     memoryUsedKb: z.number().nonnegative().optional(),
+    errorMessage: z.string().max(4096).optional(),
   })
   .strict();
 

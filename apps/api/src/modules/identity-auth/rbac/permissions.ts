@@ -16,6 +16,9 @@ export enum Permission {
   CONTEST_MANAGE = 'contest:manage',
   MENTOR_GUIDE = 'mentor:guide',
   SUBMISSIONS_CREATE = 'submissions:create',
+  SUBMISSIONS_READ = 'submissions:read',
+  RUNTIMES_READ = 'runtimes:read',
+  RUNTIMES_MANAGE = 'runtimes:manage',
 }
 
 export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
@@ -31,6 +34,9 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     Permission.AUDIT_LOGS_READ_GLOBAL,
     Permission.AUDIT_LOGS_READ_TENANT,
     Permission.USAGE_RECORD,
+    Permission.RUNTIMES_READ,
+    Permission.RUNTIMES_MANAGE,
+    Permission.SUBMISSIONS_READ,
   ],
   [Role.COLLEGE_ADMIN]: [
     Permission.TENANTS_READ,
@@ -43,6 +49,8 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     Permission.CONTEST_MANAGE,
     Permission.MENTOR_GUIDE,
     Permission.SUBMISSIONS_CREATE,
+    Permission.SUBMISSIONS_READ,
+    Permission.RUNTIMES_READ,
   ],
   [Role.COLLEGE_COORDINATOR]: [
     Permission.TENANTS_READ,
@@ -51,23 +59,32 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     Permission.CONTENT_CREATE,
     Permission.CONTEST_MANAGE,
     Permission.MENTOR_GUIDE,
+    Permission.SUBMISSIONS_READ,
+    Permission.RUNTIMES_READ,
   ],
   [Role.MENTOR]: [
     Permission.TENANTS_READ,
     Permission.MENTOR_GUIDE,
     Permission.CONTENT_CREATE,
+    Permission.SUBMISSIONS_READ,
+    Permission.RUNTIMES_READ,
   ],
   [Role.CONTENT_REVIEWER]: [
     Permission.TENANTS_READ,
     Permission.CONTENT_REVIEW,
+    Permission.RUNTIMES_READ,
   ],
   [Role.CONTEST_MANAGER]: [
     Permission.TENANTS_READ,
     Permission.CONTEST_MANAGE,
+    Permission.SUBMISSIONS_READ,
+    Permission.RUNTIMES_READ,
   ],
   [Role.STUDENT]: [
     Permission.TENANTS_READ,
     Permission.SUBMISSIONS_CREATE,
+    Permission.SUBMISSIONS_READ,
+    Permission.RUNTIMES_READ,
   ],
 };
 

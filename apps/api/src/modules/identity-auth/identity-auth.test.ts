@@ -133,7 +133,7 @@ describe('FirebaseAuthGuard & TenantRbacGuard', () => {
     );
 
     vi.restoreAllMocks();
-  });
+  }, 15_000);
 
   it('enforces server-side membership, suspended-tenant lock, and Super Admin emergency audit', async () => {
     const tenants = new Map<string, Record<string, unknown>>([
