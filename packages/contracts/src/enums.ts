@@ -99,8 +99,18 @@ export enum AiMessageRole {
   SYSTEM = 'SYSTEM',
 }
 
+export enum CheckerType {
+  EXACT = 'EXACT',
+  WHITESPACE = 'WHITESPACE',
+  FLOAT = 'FLOAT',
+  SQL_READONLY = 'SQL_READONLY',
+}
+
 export enum QueueName {
   JUDGE_SUBMISSIONS = 'judge-submissions',
+  JUDGE_RUN = 'judge-run',
+  JUDGE_SUBMIT = 'judge-submit',
+  GROWTH_EVENTS = 'growthEvents',
   BACKGROUND_JOBS = 'background-jobs',
 }
 

@@ -1,5 +1,7 @@
 import { SubmissionStatus, Verdict } from './enums.js';
 
+export const SUBMISSION_EVENTS_REDIS_CHANNEL = 'funcode:submission:events';
+
 export enum RealtimeEventName {
   CONNECTION_READY = 'connection:ready',
   SUBMISSION_STATUS = 'submission:status',

@@ -32,10 +32,12 @@ export class SubmissionQueueService {
     payload: JudgeSubmissionJobPayload,
   ): Promise<EnqueuedSubmissionJob> {
     const jobId = this.buildJobId(payload.tenantId, payload.submissionId);
+    const priority = payload.priority ?? (payload.mode === 'run' ? 1 : 2);
 
     try {
       await this.queueService.judgeQueue.add('execute-submission', payload, {
         jobId,
+        priority,
         attempts: DEFAULT_JOB_ATTEMPTS,
         backoff: {
           type: 'exponential',

@@ -3,6 +3,7 @@ import {
   AiMessageRole,
   AssessmentType,
   AssignmentStatus,
+  CheckerType,
   ContestStatus,
   DifficultyLevel,
   ProblemStatus,
@@ -85,6 +86,13 @@ export interface SampleTestCase {
   explanation?: string;
 }
 
+export interface CheckerConfig {
+  type: CheckerType;
+  floatTolerance?: number;
+  sqlSchema?: string;
+  sqlSeed?: string;
+}
+
 export interface ProblemVersion extends TenantScopedEntity {
   problemId: string;
   versionNumber: number;
@@ -97,6 +105,7 @@ export interface ProblemVersion extends TenantScopedEntity {
   starterCodeByLanguage: Record<string, string>;
   timeLimitMs: number;
   memoryLimitMb: number;
+  checkerConfig?: CheckerConfig;
   createdBy: string;
 }
 
@@ -106,6 +115,8 @@ export interface TestCaseDefinition {
   expectedOutput: string;
   isHidden: boolean;
   weight: number;
+  sqlSchema?: string;
+  sqlSeed?: string;
 }
 
 /**
@@ -120,6 +131,19 @@ export interface TestSuite extends TenantScopedEntity {
   createdBy: string;
 }
 
+export interface SubmissionTestcaseResult extends TenantScopedEntity {
+  submissionId: string;
+  testcaseId: string;
+  isHidden: boolean;
+  verdict: Verdict;
+  passed: boolean;
+  runtimeMs: number;
+  memoryKb: number;
+  actualOutput?: string;
+  expectedOutput?: string;
+  errorMessage?: string;
+}
+
 export interface Submission extends TenantScopedEntity {
   userId: string;
   problemId: string;
@@ -131,13 +155,18 @@ export interface Submission extends TenantScopedEntity {
   score: number;
   passedTestCount: number;
   totalTestCount: number;
+  passedCount?: number;
+  totalCount?: number;
   executionTimeMs?: number;
   memoryUsedKb?: number;
+  runtimeMs?: number;
+  memoryKb?: number;
   compileOutput?: string;
   errorMessage?: string;
   contestId?: string;
   assignmentId?: string;
   assessmentId?: string;
+  growthEventEnqueued?: boolean;
   queuedAt: string;
   completedAt?: string;
 }

@@ -1,4 +1,6 @@
-import { BackgroundJobType, ProgrammingLanguage } from './enums.js';
+import { BackgroundJobType, ProgrammingLanguage, Verdict } from './enums.js';
+
+export type JudgeJobMode = 'run' | 'submit';
 
 export interface RuntimeExecutionSpec {
   dockerImage: string;
@@ -22,6 +24,23 @@ export interface JudgeSubmissionJobPayload {
   memoryLimitMb: number;
   runtime: RuntimeExecutionSpec;
   correlationId: string;
+  mode?: JudgeJobMode;
+  priority?: number;
+  testSuiteId?: string;
+}
+
+export interface GrowthEventJobPayload {
+  submissionId: string;
+  tenantId: string;
+  userId: string;
+  problemId: string;
+  problemVersionId: string;
+  verdict: Verdict;
+  score: number;
+  passedCount: number;
+  totalCount: number;
+  completedAt: string;
+  idempotencyKey: string;
 }
 
 export interface BackgroundJobPayload<

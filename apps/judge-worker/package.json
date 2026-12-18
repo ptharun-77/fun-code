@@ -15,6 +15,7 @@
     "@fun-code/contracts": "workspace:*",
     "@fun-code/validation": "workspace:*",
     "bullmq": "^5.45.2",
+    "firebase-admin": "^13.2.0",
     "ioredis": "^5.5.0"
   },
   "devDependencies": {

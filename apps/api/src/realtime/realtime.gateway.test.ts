@@ -287,5 +287,21 @@ describe('RealtimeGateway authentication, room authorization & events', () => {
         verdict: Verdict.SYSTEM_ERROR,
       }),
     );
+
+    // Redis Pub/Sub bridge forwards validated judge-worker events to Socket.IO rooms
+    serverEmitMock.mockClear();
+    gateway.handleRedisSubmissionMessage(
+      JSON.stringify({
+        submissionId: 'sub-1',
+        tenantId: 't1',
+        userId: 'stu-a',
+        status: SubmissionStatus.TESTING,
+        updatedAt: '2026-12-17T00:00:03.000Z',
+      }),
+    );
+    expect(serverEmitMock).toHaveBeenCalledWith(
+      RealtimeEventName.SUBMISSION_STATUS,
+      expect.objectContaining({ status: SubmissionStatus.TESTING }),
+    );
   });
 });

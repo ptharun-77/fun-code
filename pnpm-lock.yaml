@@ -319,6 +319,9 @@ importers:
       bullmq:
         specifier: ^5.45.2
         version: 5.81.6(supports-color@8.1.1)
+      firebase-admin:
+        specifier: ^13.2.0
+        version: 13.10.0(supports-color@8.1.1)
       ioredis:
         specifier: ^5.5.0
         version: 5.11.1(supports-color@8.1.1)
