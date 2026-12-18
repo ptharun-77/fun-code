@@ -3,12 +3,17 @@ import {
   type ConnectionReadyEventPayload,
   RealtimeEventName,
   Role,
+  SUBMISSION_EVENTS_REDIS_CHANNEL,
   SubmissionStatus,
   type SubmissionStatusEventPayload,
   TenantStatus,
 } from '@fun-code/contracts';
 import { submissionStatusEventSchema } from '@fun-code/validation';
-import { Logger } from '@nestjs/common';
+import {
+  Logger,
+  type OnModuleDestroy,
+  type OnModuleInit,
+} from '@nestjs/common';
 import {
   ConnectedSocket,
   MessageBody,
@@ -18,8 +23,10 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import * as admin from 'firebase-admin';
+import IORedis from 'ioredis';
 import type { Server, Socket } from 'socket.io';
 import { FirestoreService } from '../common/firestore/firestore.service';
+import { getApiEnv } from '../config/env';
 import { FirebaseAdminService } from '../firebase/firebase-admin.service';
 
 interface VerifiedSocketData {
@@ -54,8 +61,11 @@ const TENANT_STAFF_ROLES: ReadonlySet<Role> = new Set([
     origin: '*',
   },
 })
-export class RealtimeGateway implements OnGatewayConnection {
+export class RealtimeGateway
+  implements OnGatewayConnection, OnModuleInit, OnModuleDestroy
+{
   private readonly logger = new Logger(RealtimeGateway.name);
+  private subscriber?: IORedis;
 
   @WebSocketServer()
   public server?: Server;
@@ -64,6 +74,59 @@ export class RealtimeGateway implements OnGatewayConnection {
     private readonly firebaseAdmin: FirebaseAdminService,
     private readonly firestore: FirestoreService,
   ) {}
+
+  async onModuleInit(): Promise<void> {
+    const env = getApiEnv();
+    const subscriber = new IORedis(env.redisUrl, {
+      lazyConnect: true,
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 1,
+      connectTimeout: 1000,
+    });
+    subscriber.on('error', (error: Error) => {
+      this.logger.warn(`Realtime Redis subscriber warning: ${error.message}`);
+    });
+    subscriber.on('message', (channel: string, message: string) => {
+      if (channel === SUBMISSION_EVENTS_REDIS_CHANNEL) {
+        this.handleRedisSubmissionMessage(message);
+      }
+    });
+
+    this.subscriber = subscriber;
+    try {
+      await subscriber.connect();
+      await subscriber.subscribe(SUBMISSION_EVENTS_REDIS_CHANNEL);
+    } catch {
+      this.logger.warn(
+        'Redis unavailable for submission Pub/Sub bridge; Socket.IO will still receive direct API emissions',
+      );
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (!this.subscriber) {
+      return;
+    }
+    try {
+      if (this.subscriber.status !== 'end') {
+        await this.subscriber.quit();
+      }
+    } catch {
+      this.subscriber.disconnect();
+    }
+  }
+
+  handleRedisSubmissionMessage(rawMessage: string): void {
+    try {
+      const parsed: unknown = JSON.parse(rawMessage);
+      const validated = submissionStatusEventSchema.parse(parsed);
+      this.emitSubmissionUpdate(validated);
+    } catch (error: unknown) {
+      this.logger.warn(
+        `Ignoring invalid submission event from Redis Pub/Sub: ${error instanceof Error ? error.message : 'parse error'}`,
+      );
+    }
+  }
 
   async handleConnection(client: Socket): Promise<void> {
     const token = this.extractToken(client);

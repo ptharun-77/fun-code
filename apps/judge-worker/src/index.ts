@@ -1,21 +1,22 @@
-import { createJudgeWorker } from './worker.js';
+import { createJudgeWorkers } from './worker.js';
 
-const { worker, connection } = createJudgeWorker();
+const handle = createJudgeWorkers();
 
-worker.on('ready', () => {
-  console.info('[judge-worker] Ready and listening for judge jobs');
-});
+for (const worker of handle.workers) {
+  worker.on('ready', () => {
+    console.info(`[judge-worker] Worker "${worker.name}" ready`);
+  });
 
-worker.on('failed', (job, error) => {
-  console.error(
-    `[judge-worker] Job ${job?.id ?? 'unknown'} failed: ${error.message}`,
-  );
-});
+  worker.on('failed', (job, error) => {
+    console.error(
+      `[judge-worker] Worker "${worker.name}" job ${job?.id ?? 'unknown'} failed: ${error.message}`,
+    );
+  });
+}
 
 async function shutdown(signal: string): Promise<void> {
   console.info(`[judge-worker] Received ${signal}, shutting down...`);
-  await worker.close();
-  await connection.quit();
+  await handle.close();
   process.exit(0);
 }
 

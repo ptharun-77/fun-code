@@ -13,6 +13,8 @@ export class QueueService implements OnModuleDestroy {
   private readonly logger = new Logger(QueueService.name);
   public readonly connection: IORedis;
   public readonly judgeQueue: Queue<JudgeSubmissionJobPayload>;
+  public readonly judgeRunQueue: Queue<JudgeSubmissionJobPayload>;
+  public readonly judgeSubmitQueue: Queue<JudgeSubmissionJobPayload>;
   public readonly backgroundQueue: Queue<BackgroundJobPayload>;
 
   constructor() {
@@ -32,6 +34,14 @@ export class QueueService implements OnModuleDestroy {
       QueueName.JUDGE_SUBMISSIONS,
       { connection: this.connection },
     );
+    this.judgeRunQueue = new Queue<JudgeSubmissionJobPayload>(
+      QueueName.JUDGE_RUN,
+      { connection: this.connection },
+    );
+    this.judgeSubmitQueue = new Queue<JudgeSubmissionJobPayload>(
+      QueueName.JUDGE_SUBMIT,
+      { connection: this.connection },
+    );
     this.backgroundQueue = new Queue<BackgroundJobPayload>(
       QueueName.BACKGROUND_JOBS,
       { connection: this.connection },
@@ -40,8 +50,12 @@ export class QueueService implements OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     try {
-      await this.judgeQueue.close();
-      await this.backgroundQueue.close();
+      await Promise.all([
+        this.judgeQueue.close(),
+        this.judgeRunQueue.close(),
+        this.judgeSubmitQueue.close(),
+        this.backgroundQueue.close(),
+      ]);
       if (this.connection.status !== 'end') {
         await this.connection.quit();
       }
