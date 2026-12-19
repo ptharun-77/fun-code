@@ -1,15 +1,18 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
+import * as admin from 'firebase-admin';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FirebaseAdminService } from '../../firebase/firebase-admin.service';
 import {
   CommonModule,
   createEmailPort,
   createStoragePort,
 } from '../common.module';
 import { EMAIL_PORT } from '../ports/email.port';
+import { FirebaseStorageAdapter } from '../ports/firebase-storage.adapter';
 import { LocalEmailAdapter } from '../ports/local-email.adapter';
 import { LocalStorageAdapter } from '../ports/local-storage.adapter';
 import { STORAGE_PORT } from '../ports/storage.port';
@@ -80,9 +83,18 @@ describe('LocalStorageAdapter & LocalEmailAdapter', () => {
   it('selects supported storage/email adapters and fails clearly on unsupported or invalid configuration', () => {
     const prevStorageDir = process.env['STORAGE_LOCAL_DIR'];
     try {
-      expect(createStoragePort({ storageAdapter: 'local' })).toBeInstanceOf(
-        LocalStorageAdapter,
-      );
+      expect(
+        createStoragePort({
+          storageAdapter: 'local',
+          firebaseStorageBucket: '',
+        }),
+      ).toBeInstanceOf(LocalStorageAdapter);
+      expect(
+        createStoragePort({
+          storageAdapter: 'firebase',
+          firebaseStorageBucket: 'fun-code-prod-bucket',
+        }),
+      ).toBeInstanceOf(FirebaseStorageAdapter);
       expect(createEmailPort({ emailAdapter: 'console' })).toBeInstanceOf(
         LocalEmailAdapter,
       );
@@ -91,8 +103,18 @@ describe('LocalStorageAdapter & LocalEmailAdapter', () => {
       );
 
       expect(() =>
-        createStoragePort({ storageAdapter: 'firebase' }),
-      ).toThrow(/Unsupported STORAGE_ADAPTER="firebase"/);
+        createStoragePort({
+          storageAdapter: 'firebase',
+          firebaseStorageBucket: '',
+        }),
+      ).toThrow(/FIREBASE_STORAGE_BUCKET is required/);
+
+      expect(() =>
+        createStoragePort({
+          storageAdapter: 's3',
+          firebaseStorageBucket: '',
+        }),
+      ).toThrow(/Unsupported STORAGE_ADAPTER="s3"/);
 
       expect(() =>
         createEmailPort({ emailAdapter: 'smtp' }),
@@ -100,7 +122,10 @@ describe('LocalStorageAdapter & LocalEmailAdapter', () => {
 
       process.env['STORAGE_LOCAL_DIR'] = '   ';
       expect(() =>
-        createStoragePort({ storageAdapter: 'local' }),
+        createStoragePort({
+          storageAdapter: 'local',
+          firebaseStorageBucket: '',
+        }),
       ).toThrow(/Invalid STORAGE_LOCAL_DIR/);
     } finally {
       if (prevStorageDir === undefined) {
@@ -108,6 +133,96 @@ describe('LocalStorageAdapter & LocalEmailAdapter', () => {
       } else {
         process.env['STORAGE_LOCAL_DIR'] = prevStorageDir;
       }
+    }
+  });
+
+  it('implements putObject, getObject, deleteObject, and getSignedReadUrl in FirebaseStorageAdapter and handles errors', async () => {
+    const saveMock = vi.fn().mockResolvedValue(undefined);
+    const downloadMock = vi
+      .fn()
+      .mockResolvedValueOnce([Buffer.from('%PDF-cert')])
+      .mockRejectedValueOnce(new Error('No such object'));
+    const deleteMock = vi.fn().mockResolvedValue(undefined);
+    const getSignedUrlMock = vi
+      .fn()
+      .mockResolvedValue(['https://storage.googleapis.com/signed/cert-1.pdf']);
+
+    const fileMock = vi.fn(() => ({
+      save: saveMock,
+      download: downloadMock,
+      delete: deleteMock,
+      getSignedUrl: getSignedUrlMock,
+    }));
+    const bucketMock = vi.fn(() => ({ file: fileMock }));
+    const storageSpy = vi.spyOn(admin, 'storage').mockReturnValue({
+      bucket: bucketMock,
+    } as unknown as admin.storage.Storage);
+
+    const mockFirebaseAdmin = {
+      getApp: vi.fn().mockReturnValue({ name: '[DEFAULT]' }),
+    } as unknown as FirebaseAdminService;
+
+    try {
+      const adapter = new FirebaseStorageAdapter(
+        mockFirebaseAdmin,
+        'fun-code-prod-bucket',
+      );
+      const key = 'certificates/tenant-1/cert-1.pdf';
+
+      const meta = await adapter.putObject({
+        key,
+        body: Buffer.from('%PDF-cert'),
+        contentType: 'application/pdf',
+        metadata: { tenantId: 'tenant-1' },
+      });
+      expect(meta).toEqual({
+        key,
+        sizeBytes: 9,
+        contentType: 'application/pdf',
+      });
+      expect(bucketMock).toHaveBeenCalledWith('fun-code-prod-bucket');
+      expect(fileMock).toHaveBeenCalledWith(key);
+      expect(saveMock).toHaveBeenCalledWith(
+        Buffer.from('%PDF-cert'),
+        expect.objectContaining({
+          contentType: 'application/pdf',
+          metadata: { metadata: { tenantId: 'tenant-1' } },
+          resumable: false,
+        }),
+      );
+
+      const downloaded = await adapter.getObject(key);
+      expect(downloaded.toString('utf8')).toBe('%PDF-cert');
+
+      await expect(adapter.getObject('certificates/tenant-1/missing.pdf')).rejects.toThrow(
+        'No such object',
+      );
+
+      const signedUrl = await adapter.getSignedReadUrl(key, 600);
+      expect(signedUrl).toBe('https://storage.googleapis.com/signed/cert-1.pdf');
+      expect(getSignedUrlMock).toHaveBeenCalledWith(
+        expect.objectContaining({ version: 'v4', action: 'read' }),
+      );
+
+      await adapter.deleteObject(key);
+      expect(deleteMock).toHaveBeenCalledWith({ ignoreNotFound: true });
+
+      await expect(adapter.getObject('../../etc/passwd')).rejects.toThrow(
+        /Invalid storage key/,
+      );
+
+      const uninitAdmin = {
+        getApp: vi.fn().mockReturnValue(null),
+      } as unknown as FirebaseAdminService;
+      const uninitAdapter = new FirebaseStorageAdapter(
+        uninitAdmin,
+        'fun-code-prod-bucket',
+      );
+      await expect(uninitAdapter.getObject(key)).rejects.toThrow(
+        /Firebase Admin app is not initialized/,
+      );
+    } finally {
+      storageSpy.mockRestore();
     }
   });
 });

@@ -10,6 +10,7 @@ export interface ApiEnvConfig {
   corsOrigin: string;
   redisUrl: string;
   firebaseProjectId: string;
+  firebaseStorageBucket: string;
   storageAdapter: string;
   emailAdapter: string;
   idempotencyTtlSeconds: number;
@@ -27,6 +28,7 @@ export function getApiEnv(): ApiEnvConfig {
     corsOrigin: process.env['CORS_ORIGIN'] ?? 'http://localhost:5173',
     redisUrl: process.env['REDIS_URL'] ?? 'redis://localhost:6379',
     firebaseProjectId: process.env['FIREBASE_PROJECT_ID'] ?? '',
+    firebaseStorageBucket: process.env['FIREBASE_STORAGE_BUCKET'] ?? '',
     storageAdapter: process.env['STORAGE_ADAPTER'] ?? 'local',
     emailAdapter: process.env['EMAIL_ADAPTER'] ?? 'console',
     idempotencyTtlSeconds: parsePositiveInt(

@@ -16,13 +16,10 @@
 #   in both fun-code-api and fun-code-background-worker.
 # - Render Disks are per-service and CANNOT be shared between web and worker
 #   services, and local container filesystems on Render are ephemeral.
-# - fun-code-background-worker therefore uses STORAGE_ADAPTER=firebase with
-#   FIREBASE_STORAGE_BUCKET so generated certificate PDFs
-#   (certificates/<tenantId>/<certificateId>.pdf) persist durably in Firebase Storage.
-# - fun-code-api currently remains on STORAGE_ADAPTER=local because apps/api
-#   only implements LocalStorageAdapter; once a Firebase StoragePort adapter
-#   is implemented and tested in apps/api, switch fun-code-api to
-#   STORAGE_ADAPTER=firebase using the same FIREBASE_STORAGE_BUCKET.
+# - Both fun-code-api and fun-code-background-worker use STORAGE_ADAPTER=firebase
+#   with the shared FIREBASE_STORAGE_BUCKET so generated certificate PDFs
+#   (certificates/<tenantId>/<certificateId>.pdf) are durably stored and
+#   accessible by both services.
 
 services:
   - type: web
@@ -45,10 +42,12 @@ services:
         sync: false
       - key: FIREBASE_PROJECT_ID
         sync: false
+      - key: FIREBASE_STORAGE_BUCKET
+        sync: false
       - key: GOOGLE_APPLICATION_CREDENTIALS
         sync: false
       - key: STORAGE_ADAPTER
-        value: local
+        value: firebase
       - key: EMAIL_ADAPTER
         value: console
 

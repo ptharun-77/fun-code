@@ -7,13 +7,18 @@ import { RateLimitGuard } from './guards/rate-limit.guard';
 import { IdempotencyInterceptor } from './interceptors/idempotency.interceptor';
 import { RequestIdMiddleware } from './middleware/request-id.middleware';
 import { EMAIL_PORT, type EmailPort } from './ports/email.port';
+import { FirebaseStorageAdapter } from './ports/firebase-storage.adapter';
 import { LocalEmailAdapter } from './ports/local-email.adapter';
 import { LocalStorageAdapter } from './ports/local-storage.adapter';
 import { STORAGE_PORT, type StoragePort } from './ports/storage.port';
 import { RedisService } from './redis/redis.service';
 
 export function createStoragePort(
-  env: Pick<ApiEnvConfig, 'storageAdapter'> = getApiEnv(),
+  env: Pick<
+    ApiEnvConfig,
+    'storageAdapter' | 'firebaseStorageBucket'
+  > = getApiEnv(),
+  firebaseAdmin: FirebaseAdminService = new FirebaseAdminService(),
 ): StoragePort {
   const adapter = env.storageAdapter.trim().toLowerCase();
   if (adapter === 'local') {
@@ -26,8 +31,18 @@ export function createStoragePort(
     return new LocalStorageAdapter();
   }
 
+  if (adapter === 'firebase') {
+    const bucket = env.firebaseStorageBucket.trim();
+    if (!bucket) {
+      throw new Error(
+        'FIREBASE_STORAGE_BUCKET is required when STORAGE_ADAPTER=firebase',
+      );
+    }
+    return new FirebaseStorageAdapter(firebaseAdmin, bucket);
+  }
+
   throw new Error(
-    `Unsupported STORAGE_ADAPTER="${env.storageAdapter}" in API. Supported adapters: local.`,
+    `Unsupported STORAGE_ADAPTER="${env.storageAdapter}" in API. Supported adapters: local, firebase.`,
   );
 }
 
@@ -56,7 +71,9 @@ export function createEmailPort(
     IdempotencyInterceptor,
     {
       provide: STORAGE_PORT,
-      useFactory: (): StoragePort => createStoragePort(),
+      inject: [FirebaseAdminService],
+      useFactory: (firebaseAdmin: FirebaseAdminService): StoragePort =>
+        createStoragePort(getApiEnv(), firebaseAdmin),
     },
     {
       provide: EMAIL_PORT,
