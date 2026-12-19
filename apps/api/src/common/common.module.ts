@@ -1,15 +1,48 @@
 import { Global, Module } from '@nestjs/common';
+import { type ApiEnvConfig, getApiEnv } from '../config/env';
 import { FirebaseAdminService } from '../firebase/firebase-admin.service';
 import { HttpExceptionFilter } from './filters/http-exception.filter';
 import { FirestoreService } from './firestore/firestore.service';
 import { RateLimitGuard } from './guards/rate-limit.guard';
 import { IdempotencyInterceptor } from './interceptors/idempotency.interceptor';
 import { RequestIdMiddleware } from './middleware/request-id.middleware';
-import { EMAIL_PORT } from './ports/email.port';
+import { EMAIL_PORT, type EmailPort } from './ports/email.port';
 import { LocalEmailAdapter } from './ports/local-email.adapter';
 import { LocalStorageAdapter } from './ports/local-storage.adapter';
-import { STORAGE_PORT } from './ports/storage.port';
+import { STORAGE_PORT, type StoragePort } from './ports/storage.port';
 import { RedisService } from './redis/redis.service';
+
+export function createStoragePort(
+  env: Pick<ApiEnvConfig, 'storageAdapter'> = getApiEnv(),
+): StoragePort {
+  const adapter = env.storageAdapter.trim().toLowerCase();
+  if (adapter === 'local') {
+    const rawLocalDir = process.env['STORAGE_LOCAL_DIR'];
+    if (rawLocalDir !== undefined && rawLocalDir.trim().length === 0) {
+      throw new Error(
+        'Invalid STORAGE_LOCAL_DIR: must be a non-empty path when provided',
+      );
+    }
+    return new LocalStorageAdapter();
+  }
+
+  throw new Error(
+    `Unsupported STORAGE_ADAPTER="${env.storageAdapter}" in API. Supported adapters: local.`,
+  );
+}
+
+export function createEmailPort(
+  env: Pick<ApiEnvConfig, 'emailAdapter'> = getApiEnv(),
+): EmailPort {
+  const adapter = env.emailAdapter.trim().toLowerCase();
+  if (adapter === 'console' || adapter === 'local') {
+    return new LocalEmailAdapter();
+  }
+
+  throw new Error(
+    `Unsupported EMAIL_ADAPTER="${env.emailAdapter}" in API. Supported adapters: console, local.`,
+  );
+}
 
 @Global()
 @Module({
@@ -23,11 +56,11 @@ import { RedisService } from './redis/redis.service';
     IdempotencyInterceptor,
     {
       provide: STORAGE_PORT,
-      useClass: LocalStorageAdapter,
+      useFactory: (): StoragePort => createStoragePort(),
     },
     {
       provide: EMAIL_PORT,
-      useClass: LocalEmailAdapter,
+      useFactory: (): EmailPort => createEmailPort(),
     },
   ],
   exports: [

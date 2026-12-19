@@ -1,0 +1,97 @@
+# FUN CODE Render Deployment Blueprint
+#
+# Architecture Notes:
+# - Paths (dockerfilePath, dockerContext) in Render Blueprints are evaluated
+#   relative to the repository root.
+# - judge-worker is intentionally NOT deployed through this Render Blueprint.
+#   The online judge requires a dedicated Docker-capable VM/Compose host (see
+#   infra/deployment/docker-compose.prod.yml) with access to the host Docker
+#   daemon (/var/run/docker.sock) and the /var/lib/funcode/judge-workspaces
+#   bind mount.
+#
+# Firebase Credentials & Durable Shared Storage:
+# - Supply FIREBASE_PROJECT_ID and mount your Firebase Admin service-account
+#   JSON as a Render Secret File (e.g., /etc/secrets/firebase-service-account.json)
+#   and set GOOGLE_APPLICATION_CREDENTIALS=/etc/secrets/firebase-service-account.json
+#   in both fun-code-api and fun-code-background-worker.
+# - Render Disks are per-service and CANNOT be shared between web and worker
+#   services, and local container filesystems on Render are ephemeral.
+# - fun-code-background-worker therefore uses STORAGE_ADAPTER=firebase with
+#   FIREBASE_STORAGE_BUCKET so generated certificate PDFs
+#   (certificates/<tenantId>/<certificateId>.pdf) persist durably in Firebase Storage.
+# - fun-code-api currently remains on STORAGE_ADAPTER=local because apps/api
+#   only implements LocalStorageAdapter; once a Firebase StoragePort adapter
+#   is implemented and tested in apps/api, switch fun-code-api to
+#   STORAGE_ADAPTER=firebase using the same FIREBASE_STORAGE_BUCKET.
+
+services:
+  - type: web
+    name: fun-code-api
+    runtime: docker
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: '3001'
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: fun-code-redis
+          property: connectionString
+      - key: CORS_ORIGIN
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        sync: false
+      - key: STORAGE_ADAPTER
+        value: local
+      - key: EMAIL_ADAPTER
+        value: console
+
+  - type: worker
+    name: fun-code-background-worker
+    runtime: docker
+    dockerfilePath: ./apps/background-worker/Dockerfile
+    dockerContext: .
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: fun-code-redis
+          property: connectionString
+      - key: BG_CONCURRENCY
+        value: '4'
+      - key: STORAGE_ADAPTER
+        value: firebase
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_STORAGE_BUCKET
+        sync: false
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        sync: false
+      - key: EMAIL_ADAPTER
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: '587'
+      - key: SMTP_SECURE
+        value: 'false'
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+
+  - type: keyvalue
+    name: fun-code-redis
+    maxmemoryPolicy: noeviction
+    # Empty ipAllowList keeps Managed Redis private to Render internal services only.
+    ipAllowList: []

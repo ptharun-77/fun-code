@@ -78,6 +78,8 @@ export const CONTAINER_UID_GID = '65534:65534';
 
 const ALREADY_REMOVED_PATTERN =
   /no such container|no such volume|removal of container .* is already in progress/i;
+const VOLUME_IN_USE_PATTERN = /volume is in use/i;
+const VOLUME_REMOVE_RETRY_DELAYS_MS = [50, 100, 200, 400] as const;
 
 export const MANDATORY_DOCKER_SECURITY_FLAGS = [
   '--rm',
@@ -198,16 +200,32 @@ export class DockerSandboxRunner {
         sourceFileName,
         cleanup: async () => {
           const buildVolume = this.workspaceBuildVolumes.get(workDir);
-          this.workspaceBuildVolumes.delete(workDir);
+          let dirError: Error | undefined;
           try {
-            await chmod(workDir, WORKSPACE_DIR_READONLY_MODE).catch(
-              () => undefined,
-            );
-            await rm(workDir, { recursive: true, force: true });
-          } finally {
-            if (buildVolume) {
-              await this.removeBuildVolume(buildVolume);
+            await this.removeWorkspaceDir(workDir);
+          } catch (error: unknown) {
+            dirError =
+              error instanceof Error ? error : new Error(String(error));
+          }
+
+          if (buildVolume) {
+            try {
+              const volResult = await this.removeBuildVolume(buildVolume);
+              if (
+                (volResult.removed || volResult.alreadyRemoved) &&
+                this.workspaceBuildVolumes.get(workDir) === buildVolume
+              ) {
+                this.workspaceBuildVolumes.delete(workDir);
+              }
+            } catch (volError: unknown) {
+              if (dirError === undefined) {
+                throw volError;
+              }
             }
+          }
+
+          if (dirError !== undefined) {
+            throw dirError;
           }
         },
       };
@@ -404,11 +422,15 @@ export class DockerSandboxRunner {
   private async cleanupRegisteredBuildVolume(
     workDir: string,
     volumeName: string,
-  ): Promise<void> {
-    if (this.workspaceBuildVolumes.get(workDir) === volumeName) {
+  ): Promise<ContainerCleanupResult> {
+    const result = await this.removeBuildVolume(volumeName);
+    if (
+      (result.removed || result.alreadyRemoved) &&
+      this.workspaceBuildVolumes.get(workDir) === volumeName
+    ) {
       this.workspaceBuildVolumes.delete(workDir);
     }
-    await this.removeBuildVolume(volumeName);
+    return result;
   }
 
   private async runSimpleDockerCommand(args: string[]): Promise<void> {
@@ -620,6 +642,11 @@ export class DockerSandboxRunner {
     return { getOomStatus, wasDestroyed, stop };
   }
 
+  protected async removeWorkspaceDir(workDir: string): Promise<void> {
+    await chmod(workDir, WORKSPACE_DIR_READONLY_MODE).catch(() => undefined);
+    await rm(workDir, { recursive: true, force: true });
+  }
+
   protected async removeBuildVolume(
     volumeName: string,
   ): Promise<ContainerCleanupResult> {
@@ -635,6 +662,49 @@ export class DockerSandboxRunner {
   private async removeDockerResource(
     kind: 'container' | 'volume',
     resourceName: string,
+  ): Promise<ContainerCleanupResult> {
+    if (kind === 'container') {
+      return this.executeSingleDockerRemove(kind, resourceName, true);
+    }
+
+    const maxRetries = VOLUME_REMOVE_RETRY_DELAYS_MS.length;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const isLastAttempt = attempt === maxRetries;
+      const result = await this.executeSingleDockerRemove(
+        kind,
+        resourceName,
+        false,
+      );
+
+      if (result.removed || result.alreadyRemoved) {
+        return result;
+      }
+
+      const isVolumeInUse = VOLUME_IN_USE_PATTERN.test(result.error ?? '');
+      if (!isVolumeInUse || isLastAttempt) {
+        console.error(
+          `[DockerSandboxRunner] Failed to remove ${kind} "${resourceName}": ${result.error ?? 'Unknown error'}`,
+        );
+        return result;
+      }
+
+      const delayMs = VOLUME_REMOVE_RETRY_DELAYS_MS[attempt] ?? 400;
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, delayMs);
+      });
+    }
+
+    return {
+      removed: false,
+      alreadyRemoved: false,
+      error: 'Exceeded volume removal retry attempts',
+    };
+  }
+
+  private async executeSingleDockerRemove(
+    kind: 'container' | 'volume',
+    resourceName: string,
+    logFailure: boolean,
   ): Promise<ContainerCleanupResult> {
     const args =
       kind === 'volume'
@@ -660,9 +730,11 @@ export class DockerSandboxRunner {
 
         remover.on('error', (error: Error) => {
           const reason = error.message;
-          console.error(
-            `[DockerSandboxRunner] Failed to remove ${kind} "${resourceName}": ${reason}`,
-          );
+          if (logFailure) {
+            console.error(
+              `[DockerSandboxRunner] Failed to remove ${kind} "${resourceName}": ${reason}`,
+            );
+          }
           finish({ removed: false, alreadyRemoved: false, error: reason });
         });
 
@@ -680,17 +752,21 @@ export class DockerSandboxRunner {
 
           const reason =
             trimmed || `docker ${args.join(' ')} exited with code ${String(code)}`;
-          console.error(
-            `[DockerSandboxRunner] Failed to remove ${kind} "${resourceName}": ${reason}`,
-          );
+          if (logFailure) {
+            console.error(
+              `[DockerSandboxRunner] Failed to remove ${kind} "${resourceName}": ${reason}`,
+            );
+          }
           finish({ removed: false, alreadyRemoved: false, error: reason });
         });
       } catch (error: unknown) {
         const reason =
           error instanceof Error ? error.message : 'Unknown spawn error';
-        console.error(
-          `[DockerSandboxRunner] Failed to remove ${kind} "${resourceName}": ${reason}`,
-        );
+        if (logFailure) {
+          console.error(
+            `[DockerSandboxRunner] Failed to remove ${kind} "${resourceName}": ${reason}`,
+          );
+        }
         finish({ removed: false, alreadyRemoved: false, error: reason });
       }
     });

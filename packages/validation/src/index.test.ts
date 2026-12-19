@@ -8,6 +8,8 @@ import {
 } from '@fun-code/contracts';
 import { describe, expect, it } from 'vitest';
 import {
+  analyticsAggregateJobSchema,
+  certificatePdfJobSchema,
   createAiMessageSchema,
   createAssessmentSchema,
   createAuditLogSchema,
@@ -19,10 +21,14 @@ import {
   createTestSuiteSchema,
   createUserSchema,
   cursorPaginationQuerySchema,
+  emailNotificationJobSchema,
   languageRuntimeConfigSchema,
   paginationQuerySchema,
+  rosterImportCsvRowSchema,
+  rosterImportJobSchema,
   standardEventEnvelopeSchema,
   updateProblemSchema,
+  usageMeteringJobSchema,
 } from './index.js';
 
 describe('validation schemas', () => {
@@ -189,6 +195,152 @@ describe('validation schemas', () => {
         targetId: 'prob-1',
         occurredAt: '2026-12-16T00:00:00.000Z',
         extraFlag: 'nope',
+      }),
+    ).toThrow();
+  });
+
+  it('validates T6 background queue job schemas and rejects invalid or unknown fields', () => {
+    const cert = certificatePdfJobSchema.parse({
+      certificateId: 'cert-1',
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+      recipientName: 'Aarav Sharma',
+      title: 'DSA Foundations',
+      verificationCode: 'FC-2026-XYZ',
+      issuedAt: '2026-12-18T00:00:00.000Z',
+      correlationId: 'corr-1',
+      idempotencyKey: 'idem-1',
+    });
+    expect(cert.certificateId).toBe('cert-1');
+
+    const rosterRow = rosterImportCsvRowSchema.parse({
+      email: 'student@college.edu',
+      displayName: 'Aarav Sharma',
+      role: Role.STUDENT,
+      batch: '2026-CSE-A',
+    });
+    expect(rosterRow.role).toBe(Role.STUDENT);
+
+    const rosterJob = rosterImportJobSchema.parse({
+      importId: 'imp-1',
+      tenantId: 'tenant-1',
+      actorId: 'admin-1',
+      csvContent: 'email,displayName,role\na@b.edu,Student,STUDENT',
+      correlationId: 'corr-2',
+      idempotencyKey: 'idem-2',
+    });
+    expect(rosterJob.sendInvitationEmails).toBe(true);
+
+    const analytics = analyticsAggregateJobSchema.parse({
+      tenantId: 'tenant-1',
+      periodKey: '2026-12',
+      granularity: 'monthly',
+      correlationId: 'corr-3',
+      idempotencyKey: 'idem-3',
+    });
+    expect(analytics.granularity).toBe('monthly');
+
+    const usageAlert = usageMeteringJobSchema.parse({
+      operation: 'threshold-alert',
+      tenantId: 'tenant-1',
+      periodKey: '2026-12',
+      resourceType: 'submissions',
+      thresholdPercent: 85,
+      currentValue: 4250,
+      limitValue: 5000,
+      correlationId: 'corr-4',
+      idempotencyKey: 'idem-4',
+    });
+    expect(usageAlert.thresholdPercent).toBe(85);
+
+    const usageRollup = usageMeteringJobSchema.parse({
+      operation: 'rollup-snapshot',
+      tenantId: 'tenant-1',
+      periodKey: '2026-12',
+      correlationId: 'corr-5',
+      idempotencyKey: 'idem-5',
+    });
+    expect(usageRollup.operation).toBe('rollup-snapshot');
+
+    const email = emailNotificationJobSchema.parse({
+      tenantId: 'tenant-1',
+      to: ['admin@college.edu'],
+      subject: 'Usage alert',
+      text: 'Reached 85% threshold.',
+      correlationId: 'corr-6',
+      idempotencyKey: 'idem-6',
+    });
+    expect(email.to).toEqual(['admin@college.edu']);
+
+    // Invalid threshold-alert missing required fields
+    expect(() =>
+      usageMeteringJobSchema.parse({
+        operation: 'threshold-alert',
+        tenantId: 'tenant-1',
+        periodKey: '2026-12',
+        correlationId: 'corr-err',
+        idempotencyKey: 'idem-err',
+      }),
+    ).toThrow();
+
+    // Invalid analytics periodKey format & granularity/calendar mismatches
+    for (const invalidAnalytics of [
+      { periodKey: 'dec-2026', granularity: 'monthly' as const },
+      { periodKey: '', granularity: 'daily' as const },
+      { periodKey: '2026-12', granularity: 'daily' as const },
+      { periodKey: '2026-12-18', granularity: 'monthly' as const },
+      { periodKey: '2026-02-30', granularity: 'daily' as const },
+      { periodKey: '2026-02-29', granularity: 'daily' as const },
+      { periodKey: '2026-13', granularity: 'monthly' as const },
+      { periodKey: '2026-00', granularity: 'monthly' as const },
+    ]) {
+      expect(() =>
+        analyticsAggregateJobSchema.parse({
+          tenantId: 'tenant-1',
+          periodKey: invalidAnalytics.periodKey,
+          granularity: invalidAnalytics.granularity,
+          correlationId: 'corr-err2',
+          idempotencyKey: 'idem-err2',
+        }),
+      ).toThrow();
+    }
+
+    // Valid daily periodKey (including leap-year Feb 29)
+    const dailyAnalytics = analyticsAggregateJobSchema.parse({
+      tenantId: 'tenant-1',
+      periodKey: '2024-02-29',
+      granularity: 'daily',
+      correlationId: 'corr-daily-ok',
+      idempotencyKey: 'idem-daily-ok',
+    });
+    expect(dailyAnalytics.granularity).toBe('daily');
+    expect(dailyAnalytics.periodKey).toBe('2024-02-29');
+
+    // Strict rejection of unknown fields on background job payloads
+    expect(() =>
+      emailNotificationJobSchema.parse({
+        tenantId: 'tenant-1',
+        to: ['admin@college.edu'],
+        subject: 'Hello',
+        text: 'Body',
+        correlationId: 'corr-7',
+        idempotencyKey: 'idem-7',
+        unexpectedExtra: 'rejected',
+      }),
+    ).toThrow();
+
+    expect(() =>
+      certificatePdfJobSchema.parse({
+        certificateId: 'cert-1',
+        tenantId: 'tenant-1',
+        userId: 'user-1',
+        recipientName: 'Aarav',
+        title: 'Cert',
+        verificationCode: 'FC-2026-XYZ',
+        issuedAt: '2026-12-18T00:00:00.000Z',
+        correlationId: 'corr-8',
+        idempotencyKey: 'idem-8',
+        injectedAdminFlag: true,
       }),
     ).toThrow();
   });

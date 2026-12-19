@@ -1,4 +1,10 @@
-import { BackgroundJobType, ProgrammingLanguage, Verdict } from './enums.js';
+import {
+  BackgroundJobType,
+  ProgrammingLanguage,
+  QueueName,
+  Role,
+  Verdict,
+} from './enums.js';
 
 export type JudgeJobMode = 'run' | 'submit';
 
@@ -49,4 +55,98 @@ export interface BackgroundJobPayload<
   type: BackgroundJobType;
   correlationId: string;
   data: TData;
+}
+
+export interface CertificatePdfJobPayload {
+  certificateId: string;
+  tenantId: string;
+  userId: string;
+  recipientName: string;
+  title: string;
+  verificationCode: string;
+  issuedAt: string;
+  expiresAt?: string;
+  forceRegenerate?: boolean;
+  correlationId: string;
+  idempotencyKey: string;
+}
+
+export interface RosterImportRow {
+  email: string;
+  displayName: string;
+  role: Role;
+  department?: string;
+  batch?: string;
+}
+
+export interface RosterImportJobPayload {
+  importId: string;
+  tenantId: string;
+  actorId: string;
+  csvContent: string;
+  defaultRole?: Role;
+  sendInvitationEmails: boolean;
+  correlationId: string;
+  idempotencyKey: string;
+}
+
+export type AnalyticsGranularity = 'daily' | 'monthly';
+
+export interface AnalyticsAggregateJobPayload {
+  tenantId: string;
+  periodKey: string;
+  granularity: AnalyticsGranularity;
+  actorId?: string;
+  correlationId: string;
+  idempotencyKey: string;
+}
+
+export type UsageMeteringResourceType =
+  | 'submissions'
+  | 'aiRequests'
+  | 'storageBytes'
+  | 'activeUsers'
+  | 'computeSeconds';
+
+export type UsageMeteringThresholdPercent = 70 | 85 | 100;
+
+export type UsageMeteringOperation = 'threshold-alert' | 'rollup-snapshot';
+
+export interface UsageMeteringJobPayload {
+  operation: UsageMeteringOperation;
+  tenantId: string;
+  periodKey: string;
+  resourceType?: UsageMeteringResourceType;
+  thresholdPercent?: UsageMeteringThresholdPercent;
+  currentValue?: number;
+  limitValue?: number;
+  correlationId: string;
+  idempotencyKey: string;
+}
+
+export interface EmailNotificationJobPayload {
+  tenantId: string;
+  to: string[];
+  subject: string;
+  text: string;
+  html?: string;
+  replyTo?: string;
+  templateKey?: string;
+  correlationId: string;
+  idempotencyKey: string;
+}
+
+export type BackgroundQueueName =
+  | QueueName.CERTIFICATES_PDF
+  | QueueName.ROSTER_IMPORTS
+  | QueueName.ANALYTICS_AGGREGATES
+  | QueueName.USAGE_METERING
+  | QueueName.EMAIL_NOTIFICATIONS;
+
+export interface BackgroundQueueJobPayloadMap {
+  [QueueName.CERTIFICATES_PDF]: CertificatePdfJobPayload;
+  [QueueName.ROSTER_IMPORTS]: RosterImportJobPayload;
+  [QueueName.ANALYTICS_AGGREGATES]: AnalyticsAggregateJobPayload;
+  [QueueName.USAGE_METERING]: UsageMeteringJobPayload;
+  [QueueName.EMAIL_NOTIFICATIONS]: EmailNotificationJobPayload;
 }

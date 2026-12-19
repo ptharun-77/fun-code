@@ -5,3 +5,4 @@ export * from './problem.schema.js';
 export * from './submission.schema.js';
 export * from './learning.schema.js';
 export * from './events.schema.js';
+export * from './background-jobs.schema.js';

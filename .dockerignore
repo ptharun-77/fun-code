@@ -1,0 +1,15 @@
+.git
+.github
+**/node_modules
+node_modules
+**/dist
+dist
+coverage
+.env
+.env.*
+**/.env
+**/.env.*
+*service-account*.json
+**/*service-account*.json
+*.log
+tmp
