@@ -2,7 +2,11 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { Badge, Card } from '@fun-code/ui';
 import { Code2 } from 'lucide-react';
 import type { ReactElement } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Route, Routes, useNavigate } from 'react-router-dom';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AuthProvider } from './contexts/AuthContext';
+import { RealtimeProvider } from './contexts/RealtimeContext';
+import { ToastProvider } from './contexts/ToastContext';
 import { queryClient } from './lib/queryClient';
 
 function ScaffoldHome(): ReactElement {
@@ -29,14 +33,35 @@ function ScaffoldHome(): ReactElement {
   );
 }
 
+function AppRoutes(): ReactElement {
+  const navigate = useNavigate();
+
+  return (
+    <ErrorBoundary
+      homePath="/"
+      onGoHome={() => {
+        navigate('/', { replace: true });
+      }}
+    >
+      <Routes>
+        <Route path="*" element={<ScaffoldHome />} />
+      </Routes>
+    </ErrorBoundary>
+  );
+}
+
 export function App(): ReactElement {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <Routes>
-          <Route path="*" element={<ScaffoldHome />} />
-        </Routes>
-      </BrowserRouter>
+      <ToastProvider>
+        <AuthProvider>
+          <RealtimeProvider>
+            <BrowserRouter>
+              <AppRoutes />
+            </BrowserRouter>
+          </RealtimeProvider>
+        </AuthProvider>
+      </ToastProvider>
     </QueryClientProvider>
   );
 }

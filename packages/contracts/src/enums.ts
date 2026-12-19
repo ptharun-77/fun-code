@@ -112,6 +112,11 @@ export enum QueueName {
   JUDGE_SUBMIT = 'judge-submit',
   GROWTH_EVENTS = 'growthEvents',
   BACKGROUND_JOBS = 'background-jobs',
+  CERTIFICATES_PDF = 'certificates-pdf',
+  ROSTER_IMPORTS = 'roster-imports',
+  ANALYTICS_AGGREGATES = 'analytics-aggregates',
+  USAGE_METERING = 'usage-metering',
+  EMAIL_NOTIFICATIONS = 'email-notifications',
 }
 
 export enum BackgroundJobType {
@@ -119,4 +124,5 @@ export enum BackgroundJobType {
   IMPORT_CSV = 'IMPORT_CSV',
   SEND_EMAIL = 'SEND_EMAIL',
   AGGREGATE_ANALYTICS = 'AGGREGATE_ANALYTICS',
+  METER_USAGE = 'METER_USAGE',
 }

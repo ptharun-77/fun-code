@@ -466,6 +466,181 @@ describe('DockerSandboxRunner security, permissions & cleanup', () => {
     expect(removeVolSpy).toHaveBeenCalledTimes(4);
     expect(new Set(removedVolumes).size).toBe(4);
   });
+
+  it('retries transient volume-in-use errors up to 5 attempts, skips retry on unrelated errors, and preserves cleanup mapping on failure', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const runner = new TestableDockerSandboxRunner('docker');
+
+    const makeFakeVolRemover = (exitCode: number, stderrText: string) => {
+      const proc = new EventEmitter();
+      const stderrEmitter = new EventEmitter();
+      (proc as unknown as { stderr: EventEmitter }).stderr = stderrEmitter;
+      queueMicrotask(() => {
+        if (stderrText) {
+          stderrEmitter.emit('data', Buffer.from(stderrText, 'utf8'));
+        }
+        proc.emit('close', exitCode);
+      });
+      return proc as unknown as ReturnType<
+        TestableDockerSandboxRunner['spawnDocker']
+      >;
+    };
+
+    const spawnSpy = vi.spyOn(
+      runner as unknown as {
+        spawnDocker: TestableDockerSandboxRunner['spawnDocker'];
+      },
+      'spawnDocker',
+    );
+
+    // 1. Transient "volume is in use" twice, then succeeds on 3rd attempt
+    spawnSpy
+      .mockImplementationOnce(() =>
+        makeFakeVolRemover(
+          1,
+          'Error response from daemon: remove vol-1: volume is in use - [c1]',
+        ),
+      )
+      .mockImplementationOnce(() =>
+        makeFakeVolRemover(
+          1,
+          'Error response from daemon: remove vol-1: volume is in use - [c1]',
+        ),
+      )
+      .mockImplementationOnce(() => makeFakeVolRemover(0, ''));
+
+    const transientRes = await runner.callRemoveBuildVolume('vol-1');
+    expect(transientRes).toEqual({ removed: true, alreadyRemoved: false });
+    expect(spawnSpy).toHaveBeenCalledTimes(3);
+    expect(errSpy).not.toHaveBeenCalled();
+
+    // 2. Unrelated error is NOT retried (1 attempt only) and logs failure
+    spawnSpy.mockClear();
+    spawnSpy.mockImplementationOnce(() =>
+      makeFakeVolRemover(1, 'Error response from daemon: permission denied'),
+    );
+    const unrelatedRes = await runner.callRemoveBuildVolume('vol-perm');
+    expect(unrelatedRes.removed).toBe(false);
+    expect(unrelatedRes.alreadyRemoved).toBe(false);
+    expect(unrelatedRes.error).toContain('permission denied');
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('vol-perm'));
+
+    // 3. Exhausted retries (5 attempts total) then ws.cleanup() retries successfully, and repeated cleanup is idempotent
+    errSpy.mockClear();
+    spawnSpy.mockClear();
+    for (let i = 0; i < 5; i += 1) {
+      spawnSpy.mockImplementationOnce(() =>
+        makeFakeVolRemover(
+          1,
+          'Error response from daemon: remove vol-exhaust: volume is in use - [c2]',
+        ),
+      );
+    }
+    const exhaustedRes = await runner.callRemoveBuildVolume('vol-exhaust');
+    expect(exhaustedRes.removed).toBe(false);
+    expect(exhaustedRes.error).toContain('volume is in use');
+    expect(spawnSpy).toHaveBeenCalledTimes(5);
+    expect(errSpy).toHaveBeenCalledTimes(1);
+
+    // 4. Already-removed volume returns { removed: true, alreadyRemoved: true } without logging error
+    errSpy.mockClear();
+    spawnSpy.mockClear();
+    spawnSpy.mockImplementationOnce(() =>
+      makeFakeVolRemover(1, 'Error response from daemon: No such volume: vol-gone'),
+    );
+    const alreadyGoneRes = await runner.callRemoveBuildVolume('vol-gone');
+    expect(alreadyGoneRes).toEqual({ removed: true, alreadyRemoved: true });
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy).not.toHaveBeenCalled();
+
+    // 5. Failed compile cleanup retains mapping so ws.cleanup() retries, and dir removal error is not masked
+    const runner2 = new TestableDockerSandboxRunner('docker');
+    const ws = await runner2.createIsolatedWorkspace(
+      'sub-retry-cleanup',
+      'python-3.12',
+      'def broken(:\n',
+    );
+    vi.spyOn(
+      runner2 as unknown as {
+        createBuildVolume: (name: string) => Promise<void>;
+      },
+      'createBuildVolume',
+    ).mockResolvedValue(undefined);
+    vi.spyOn(
+      runner2 as unknown as {
+        initializeOwnedBuildVolume: (name: string, img: string) => Promise<void>;
+      },
+      'initializeOwnedBuildVolume',
+    ).mockResolvedValue(undefined);
+    vi.spyOn(
+      runner2 as unknown as {
+        runContainer: (opts: unknown) => Promise<unknown>;
+      },
+      'runContainer',
+    ).mockResolvedValue({
+      exitCode: 1,
+      stdout: '',
+      stderr: 'SyntaxError',
+      rawStdout: '',
+      rawStderr: 'SyntaxError',
+      timedOut: false,
+      oomKilled: false,
+      oomStatus: 'confirmed_not_oom',
+      outputLimitExceeded: false,
+      runtimeMs: 10,
+      memoryKb: 0,
+      verdict: Verdict.RUNTIME_ERROR,
+    });
+
+    const removeVolSpy = vi
+      .spyOn(
+        runner2 as unknown as {
+          removeBuildVolume: (name: string) => Promise<ContainerCleanupResult>;
+        },
+        'removeBuildVolume',
+      )
+      // 1st call (in compile): fails -> mapping preserved
+      .mockResolvedValueOnce({
+        removed: false,
+        alreadyRemoved: false,
+        error: 'volume is in use',
+      })
+      // 2nd call (in ws.cleanup while dir rm fails): throws -> must NOT mask dir error!
+      .mockRejectedValueOnce(new Error('Volume cleanup secondary error'))
+      // 3rd call (idempotent retry ws.cleanup): succeeds!
+      .mockResolvedValueOnce({ removed: true, alreadyRemoved: false });
+
+    const compileErrRes = await runner2.compile(
+      ws.workDir,
+      PYTHON_COMPILED_RUNTIME,
+      2000,
+      128,
+    );
+    expect(compileErrRes.verdict).toBe(Verdict.COMPILE_ERROR);
+    expect(removeVolSpy).toHaveBeenCalledTimes(1);
+
+    const rmDirSpy = vi
+      .spyOn(
+        runner2 as unknown as {
+          removeWorkspaceDir: (dir: string) => Promise<void>;
+        },
+        'removeWorkspaceDir',
+      )
+      .mockRejectedValueOnce(new Error('EBUSY: workspace dir locked'));
+
+    // ws.cleanup() must surface original dir error rather than masking it with volume error
+    await expect(ws.cleanup()).rejects.toThrow('EBUSY: workspace dir locked');
+    expect(removeVolSpy).toHaveBeenCalledTimes(2);
+
+    // Retry ws.cleanup() succeeds and clears mapping; subsequent call is an idempotent no-op
+    rmDirSpy.mockRestore();
+    await expect(ws.cleanup()).resolves.toBeUndefined();
+    expect(removeVolSpy).toHaveBeenCalledTimes(3);
+
+    await expect(ws.cleanup()).resolves.toBeUndefined();
+    expect(removeVolSpy).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe.skipIf(!HAS_DOCKER_PYTHON)(

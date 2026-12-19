@@ -1,12 +1,27 @@
 import {
+  type AnalyticsAggregateJobPayload,
   type BackgroundJobPayload,
+  type CertificatePdfJobPayload,
+  type EmailNotificationJobPayload,
   type JudgeSubmissionJobPayload,
   QueueName,
+  type RosterImportJobPayload,
+  type UsageMeteringJobPayload,
 } from '@fun-code/contracts';
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
-import { Queue } from 'bullmq';
+import { type JobsOptions, Queue } from 'bullmq';
 import IORedis from 'ioredis';
 import { getApiEnv } from '../config/env';
+
+export const BACKGROUND_QUEUE_DEFAULT_JOB_OPTIONS: Readonly<JobsOptions> = {
+  attempts: 3,
+  backoff: {
+    type: 'exponential',
+    delay: 2000,
+  },
+  removeOnComplete: 500,
+  removeOnFail: 1000,
+};
 
 @Injectable()
 export class QueueService implements OnModuleDestroy {
@@ -16,6 +31,12 @@ export class QueueService implements OnModuleDestroy {
   public readonly judgeRunQueue: Queue<JudgeSubmissionJobPayload>;
   public readonly judgeSubmitQueue: Queue<JudgeSubmissionJobPayload>;
   public readonly backgroundQueue: Queue<BackgroundJobPayload>;
+  public readonly certificatesPdfQueue: Queue<CertificatePdfJobPayload>;
+  public readonly rosterImportsQueue: Queue<RosterImportJobPayload>;
+  public readonly analyticsAggregatesQueue: Queue<AnalyticsAggregateJobPayload>;
+  public readonly usageMeteringQueue: Queue<UsageMeteringJobPayload>;
+  public readonly emailNotificationsQueue: Queue<EmailNotificationJobPayload>;
+  private readonly managedQueues: Array<{ close: () => Promise<void> }>;
 
   constructor() {
     const env = getApiEnv();
@@ -46,16 +67,57 @@ export class QueueService implements OnModuleDestroy {
       QueueName.BACKGROUND_JOBS,
       { connection: this.connection },
     );
+
+    this.certificatesPdfQueue =
+      this.createBackgroundQueue<CertificatePdfJobPayload>(
+        QueueName.CERTIFICATES_PDF,
+      );
+    this.rosterImportsQueue =
+      this.createBackgroundQueue<RosterImportJobPayload>(
+        QueueName.ROSTER_IMPORTS,
+      );
+    this.analyticsAggregatesQueue =
+      this.createBackgroundQueue<AnalyticsAggregateJobPayload>(
+        QueueName.ANALYTICS_AGGREGATES,
+      );
+    this.usageMeteringQueue =
+      this.createBackgroundQueue<UsageMeteringJobPayload>(
+        QueueName.USAGE_METERING,
+      );
+    this.emailNotificationsQueue =
+      this.createBackgroundQueue<EmailNotificationJobPayload>(
+        QueueName.EMAIL_NOTIFICATIONS,
+      );
+
+    this.managedQueues = [
+      this.judgeQueue,
+      this.judgeRunQueue,
+      this.judgeSubmitQueue,
+      this.backgroundQueue,
+      this.certificatesPdfQueue,
+      this.rosterImportsQueue,
+      this.analyticsAggregatesQueue,
+      this.usageMeteringQueue,
+      this.emailNotificationsQueue,
+    ];
+  }
+
+  private createBackgroundQueue<TPayload>(queueName: QueueName): Queue<TPayload> {
+    return new Queue<TPayload>(queueName, {
+      connection: this.connection,
+      defaultJobOptions: {
+        ...BACKGROUND_QUEUE_DEFAULT_JOB_OPTIONS,
+        backoff: {
+          type: 'exponential',
+          delay: 2000,
+        },
+      },
+    });
   }
 
   async onModuleDestroy(): Promise<void> {
     try {
-      await Promise.all([
-        this.judgeQueue.close(),
-        this.judgeRunQueue.close(),
-        this.judgeSubmitQueue.close(),
-        this.backgroundQueue.close(),
-      ]);
+      await Promise.allSettled(this.managedQueues.map((q) => q.close()));
       if (this.connection.status !== 'end') {
         await this.connection.quit();
       }
