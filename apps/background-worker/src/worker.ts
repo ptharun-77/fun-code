@@ -4,6 +4,7 @@ import {
   BackgroundJobType,
   type CertificatePdfJobPayload,
   type EmailNotificationJobPayload,
+  type GrowthEventJobPayload,
   QueueName,
   type RosterImportJobPayload,
   type UsageMeteringJobPayload,
@@ -16,6 +17,10 @@ import {
   type BackgroundWorkerConfig,
   getBackgroundWorkerConfig,
 } from './config.js';
+import {
+  type AnalyticsEventProcessResult,
+  processGrowthOrSubmissionEvent,
+} from './jobs/analytics.job.js';
 import {
   type AnalyticsAggregateResult,
   processAnalyticsAggregateJob,
@@ -69,6 +74,7 @@ export interface BackgroundWorkersBundle {
       EmailNotificationJobPayload,
       EmailNotificationProcessResult
     >;
+    growthEvents: Worker<GrowthEventJobPayload, AnalyticsEventProcessResult>;
     legacyBackgroundJobs: Worker<BackgroundJobPayload, BackgroundJobResult>;
   };
   emailQueue: Queue<EmailNotificationJobPayload>;
@@ -259,6 +265,13 @@ export function createBackgroundWorker(
     processEmailNotificationJob(job.data, { db: getDb(), email }),
   );
 
+  const growthEvents = attachWorkerLifecycle<
+    GrowthEventJobPayload,
+    AnalyticsEventProcessResult
+  >(QueueName.GROWTH_EVENTS, (job) =>
+    processGrowthOrSubmissionEvent(job.data, { db: getDb() }),
+  );
+
   // Preserved for T1-T4 backward compatibility
   const legacyBackgroundJobs = attachWorkerLifecycle<
     BackgroundJobPayload,
@@ -271,6 +284,7 @@ export function createBackgroundWorker(
     analyticsAggregates,
     usageMetering,
     emailNotifications,
+    growthEvents,
     legacyBackgroundJobs,
   ];
 
@@ -358,6 +372,7 @@ export function createBackgroundWorker(
       analyticsAggregates,
       usageMetering,
       emailNotifications,
+      growthEvents,
       legacyBackgroundJobs,
     },
     emailQueue,

@@ -1,5 +1,6 @@
 import {
   BackgroundJobType,
+  DifficultyLevel,
   ProgrammingLanguage,
   QueueName,
   Role,
@@ -47,6 +48,19 @@ export interface GrowthEventJobPayload {
   totalCount: number;
   completedAt: string;
   idempotencyKey: string;
+  eventType?: 'growthEvent' | 'submission.completed';
+  skillIds?: string[];
+  difficulty?: DifficultyLevel;
+  language?: ProgrammingLanguage | string;
+  departmentId?: string;
+  batchId?: string;
+  sectionId?: string;
+  codeQualityScore?: number;
+  contestScore?: number;
+  assessmentScore?: number;
+  courseCompletionRate?: number;
+  consistencyStreakDays?: number;
+  assignmentCompletedDelta?: number;
 }
 
 export interface BackgroundJobPayload<

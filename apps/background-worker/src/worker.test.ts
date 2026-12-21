@@ -301,6 +301,7 @@ describe('background-worker Stage 2 queues, processors, idempotency & shutdown',
       QueueName.ANALYTICS_AGGREGATES,
       QueueName.USAGE_METERING,
       QueueName.EMAIL_NOTIFICATIONS,
+      QueueName.GROWTH_EVENTS,
       QueueName.BACKGROUND_JOBS,
     ]);
     for (const w of constructedWorkers) {
