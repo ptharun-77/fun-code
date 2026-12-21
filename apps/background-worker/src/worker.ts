@@ -230,7 +230,12 @@ export function createBackgroundWorker(
     RosterImportJobPayload,
     RosterImportProcessResult
   >(QueueName.ROSTER_IMPORTS, (job) =>
-    processRosterImportJob(job.data, { db: getDb(), config, enqueueEmail }),
+    processRosterImportJob(job.data, {
+      db: getDb(),
+      config,
+      storage,
+      enqueueEmail,
+    }),
   );
 
   const analyticsAggregates = attachWorkerLifecycle<

@@ -11,7 +11,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { createHash } from 'node:crypto';
 import type { Response } from 'express';
-import { catchError, from, mergeMap, of, tap, throwError, type Observable } from 'rxjs';
+import { catchError, from, map, mergeMap, of, throwError, type Observable } from 'rxjs';
 import { getApiEnv } from '../../config/env';
 import { RedisService } from '../redis/redis.service';
 import type { AppRequest } from '../types/request-context';
@@ -85,8 +85,15 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const scopeTenant =
       paramTenant ?? request.header('x-tenant-id') ?? 'global';
     const routePath = request.baseUrl + request.path;
+    const contentType = request.header('content-type')?.toLowerCase() ?? '';
+    const parsedFile = (request as AppRequest & { file?: unknown }).file;
+    const parsedFiles = (request as AppRequest & { files?: unknown }).files;
+    const hasParsedFiles = Boolean(parsedFile) || Boolean(parsedFiles);
+    const isDeferredMultipart =
+      contentType.includes('multipart/form-data') && !hasParsedFiles;
+
     const redisKey = `idem:${scopeTenant}:${scopeActor}:${routePath}:${rawKey}`;
-    const requestHash = this.hashPayload(request.body);
+    const requestHash = this.hashPayload(request.body, parsedFile, parsedFiles);
     const ttlSeconds =
       options?.ttlSeconds ?? getApiEnv().idempotencyTtlSeconds;
 
@@ -112,7 +119,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
             );
           }
 
-          if (parsed?.status === 'COMPLETED') {
+          if (!isDeferredMultipart && parsed?.status === 'COMPLETED') {
             if (parsed.requestHash !== requestHash) {
               return throwError(
                 () =>
@@ -157,23 +164,33 @@ export class IdempotencyInterceptor implements NestInterceptor {
             }
 
             return next.handle().pipe(
-              tap((body) => {
+              mergeMap((body: unknown) => {
+                // Multipart uploads parse file buffers downstream in FileInterceptor;
+                // release the in-flight lock so handler-level payload hashing can replay or reject conflicts accurately.
+                if (isDeferredMultipart) {
+                  return from(this.redisService.del(redisKey)).pipe(
+                    map(() => body),
+                  );
+                }
                 const completed: CachedIdempotencyRecord = {
                   status: 'COMPLETED',
                   requestHash,
                   statusCode: response.statusCode,
                   body,
                 };
-                void this.redisService.setEx(
-                  redisKey,
-                  JSON.stringify(completed),
-                  ttlSeconds,
-                );
+                return from(
+                  this.redisService.setEx(
+                    redisKey,
+                    JSON.stringify(completed),
+                    ttlSeconds,
+                  ),
+                ).pipe(map(() => body));
               }),
-              catchError((err: unknown) => {
-                void this.redisService.del(redisKey);
-                return throwError(() => err);
-              }),
+              catchError((err: unknown) =>
+                from(this.redisService.del(redisKey)).pipe(
+                  mergeMap(() => throwError(() => err)),
+                ),
+              ),
             );
           }),
         );
@@ -181,8 +198,41 @@ export class IdempotencyInterceptor implements NestInterceptor {
     );
   }
 
-  private hashPayload(body: unknown): string {
-    const serialized = JSON.stringify(body ?? {});
+  private summarizeFile(file: unknown): unknown {
+    if (typeof file !== 'object' || file === null) {
+      return null;
+    }
+    const f = file as {
+      originalname?: unknown;
+      mimetype?: unknown;
+      size?: unknown;
+      buffer?: unknown;
+    };
+    const sha256 = Buffer.isBuffer(f.buffer)
+      ? createHash('sha256').update(f.buffer).digest('hex')
+      : undefined;
+    return {
+      originalname: f.originalname,
+      mimetype: f.mimetype,
+      size: f.size,
+      sha256,
+    };
+  }
+
+  private hashPayload(
+    body: unknown,
+    file?: unknown,
+    files?: unknown,
+  ): string {
+    const payload =
+      file || files
+        ? {
+            body: body ?? {},
+            ...(file ? { file: this.summarizeFile(file) } : {}),
+            ...(files ? { files } : {}),
+          }
+        : (body ?? {});
+    const serialized = JSON.stringify(payload);
     return createHash('sha256').update(serialized).digest('hex');
   }
 

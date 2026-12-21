@@ -56,7 +56,7 @@ export function getBackgroundWorkerConfig(): BackgroundWorkerConfig {
       `${storageLocalDir}/dead-letter-spool`,
     rosterMaxBytes: parsePositiveInt(
       process.env['ROSTER_IMPORT_MAX_BYTES'],
-      1_048_576,
+      5_242_880,
     ),
     rosterMaxRows: parsePositiveInt(process.env['ROSTER_IMPORT_MAX_ROWS'], 1000),
   };

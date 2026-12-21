@@ -1,4 +1,5 @@
 import {
+  AcademicEntityStatus,
   AccountStatus,
   AiMessageRole,
   AssessmentType,
@@ -6,6 +7,9 @@ import {
   CheckerType,
   ContestStatus,
   DifficultyLevel,
+  MentorAssignmentScope,
+  ProblemCompletionStatus,
+  ProblemReviewAction,
   ProblemStatus,
   ProblemVisibility,
   ProgrammingLanguage,
@@ -68,16 +72,26 @@ export interface StudentProfile extends TenantScopedEntity {
 }
 
 export interface Problem extends TenantScopedEntity {
+  problemNumber?: number;
   slug: string;
   title: string;
   difficulty: DifficultyLevel;
   visibility: ProblemVisibility;
   status: ProblemStatus;
   tags: string[];
+  skills?: string[];
+  supportedLanguages?: string[];
+  submissionsCount?: number;
   currentVersionId?: string;
+  draftVersionId?: string;
   authorId: string;
   isPublic: boolean;
   publishedAt?: string;
+  reviewComment?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewDecision?: ProblemReviewAction;
+  deletedAt?: string;
 }
 
 export interface SampleTestCase {
@@ -96,6 +110,7 @@ export interface CheckerConfig {
 export interface ProblemVersion extends TenantScopedEntity {
   problemId: string;
   versionNumber: number;
+  status?: ProblemStatus;
   statementMarkdown: string;
   inputFormat: string;
   outputFormat: string;
@@ -107,7 +122,13 @@ export interface ProblemVersion extends TenantScopedEntity {
   memoryLimitMb: number;
   checkerConfig?: CheckerConfig;
   createdBy: string;
+  reviewComment?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  publishedAt?: string;
 }
+
+export type TestCaseCategory = 'sample' | 'hidden' | 'boundary' | 'stress';
 
 export interface TestCaseDefinition {
   id: string;
@@ -115,6 +136,8 @@ export interface TestCaseDefinition {
   expectedOutput: string;
   isHidden: boolean;
   weight: number;
+  category?: TestCaseCategory;
+  explanation?: string;
   sqlSchema?: string;
   sqlSeed?: string;
 }
@@ -127,8 +150,56 @@ export interface TestSuite extends TenantScopedEntity {
   problemId: string;
   problemVersionId: string;
   testCases: TestCaseDefinition[];
+  privateEditorialMarkdown?: string;
   totalWeight: number;
   createdBy: string;
+}
+
+export interface PublicProblemSummary {
+  id: string;
+  problemNumber?: number;
+  slug: string;
+  title: string;
+  difficulty: DifficultyLevel;
+  visibility: ProblemVisibility;
+  status: ProblemStatus;
+  tags: string[];
+  skills: string[];
+  supportedLanguages: string[];
+  submissionsCount: number;
+  currentVersionId?: string;
+  isPublic: boolean;
+  publishedAt?: string;
+  completionStatus?: ProblemCompletionStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicProblemVersion {
+  id: string;
+  problemId: string;
+  versionNumber: number;
+  statementMarkdown: string;
+  inputFormat: string;
+  outputFormat: string;
+  constraintsMarkdown: string;
+  sampleTestCases: SampleTestCase[];
+  supportedLanguages: string[];
+  starterCodeByLanguage: Record<string, string>;
+  timeLimitMs: number;
+  memoryLimitMb: number;
+  checkerConfig?: {
+    type: CheckerType;
+    floatTolerance?: number;
+    sqlSchema?: string;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicProblemDetail {
+  problem: PublicProblemSummary;
+  version: PublicProblemVersion;
 }
 
 export interface SubmissionTestcaseResult extends TenantScopedEntity {
@@ -301,4 +372,125 @@ export interface UserNotification extends TenantScopedEntity {
   message: string;
   read: boolean;
   readAt?: string;
+}
+
+export interface Campus extends TenantScopedEntity {
+  name: string;
+  code: string;
+  address?: string;
+  status: AcademicEntityStatus;
+}
+
+export interface Department extends TenantScopedEntity {
+  campusId?: string;
+  name: string;
+  code: string;
+  status: AcademicEntityStatus;
+}
+
+export interface Program extends TenantScopedEntity {
+  departmentId: string;
+  name: string;
+  code: string;
+  durationYears: number;
+  status: AcademicEntityStatus;
+}
+
+export interface AcademicYear extends TenantScopedEntity {
+  label: string;
+  startsAt: string;
+  endsAt: string;
+  isCurrent: boolean;
+  status: AcademicEntityStatus;
+}
+
+export interface Batch extends TenantScopedEntity {
+  programId: string;
+  academicYearId?: string;
+  name: string;
+  graduationYear: number;
+  status: AcademicEntityStatus;
+}
+
+export interface Section extends TenantScopedEntity {
+  batchId: string;
+  name: string;
+  capacity?: number;
+  status: AcademicEntityStatus;
+}
+
+export interface StudentRecord extends TenantScopedEntity {
+  userId: string;
+  registerNo: string;
+  email: string;
+  displayName: string;
+  campusId?: string;
+  departmentId?: string;
+  programId?: string;
+  academicYearId?: string;
+  batchId?: string;
+  sectionId?: string;
+  status: AccountStatus;
+}
+
+export interface StudentTransferHistory extends TenantScopedEntity {
+  studentId: string;
+  fromBatchId?: string;
+  toBatchId: string;
+  fromSectionId?: string;
+  toSectionId?: string;
+  reason: string;
+  transferredBy: string;
+  transferredAt: string;
+}
+
+export interface MentorAssignment extends TenantScopedEntity {
+  mentorUid: string;
+  scopeType: MentorAssignmentScope;
+  targetId: string;
+  active: boolean;
+  assignedBy: string;
+  endedBy?: string;
+  endedAt?: string;
+}
+
+export interface CsvPreviewValidRow {
+  rowNumber: number;
+  registerNo: string;
+  email: string;
+  displayName: string;
+  role: Role;
+  department?: string;
+  program?: string;
+  batch?: string;
+  section?: string;
+}
+
+export interface CsvPreviewRowIssue {
+  rowNumber: number;
+  email?: string;
+  registerNo?: string;
+  reason: string;
+}
+
+export interface StudentCsvPreviewReport {
+  tenantId: string;
+  fileName: string;
+  mimeType: string;
+  byteSize: number;
+  totalRows: number;
+  validCount: number;
+  duplicateEmailCount: number;
+  duplicateRegisterNoCount: number;
+  malformedCount: number;
+  validRows: CsvPreviewValidRow[];
+  duplicateEmails: CsvPreviewRowIssue[];
+  duplicateRegisterNos: CsvPreviewRowIssue[];
+  malformedRows: CsvPreviewRowIssue[];
+  quota: {
+    activeUsersCurrent: number;
+    activeUsersLimit: number;
+    remainingSeats: number;
+    exceedsQuota: boolean;
+  };
 }

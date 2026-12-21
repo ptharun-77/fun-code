@@ -1,0 +1,11 @@
+registerNo,name,email,department,batch,section
+22CS001,Aarav Sharma,aarav.sharma@mit.edu,CSE,2026,A
+22CS002,Diya Patel,diya.patel@mit.edu,CSE,2026,A
+22CS003,Rohan Verma,rohan.verma@mit.edu,CSE,2026,B
+22CS004,Ananya Iyer,ananya.iyer@mit.edu,ECE,2026,A
+22CS005,Kabir Nair,kabir.nair@mit.edu,ECE,2026,B
+22CS006,Meera Krishnan,meera.krishnan@mit.edu,IT,2026,A
+22CS007,Vikram Rao,vikram.rao@mit.edu,IT,2026,B
+22CS008,Sneha Kulkarni,sneha.kulkarni@mit.edu,CSE,2027,A
+22CS001,Aarav Sharma Duplicate,aarav.sharma@mit.edu,CSE,2026,A
+22CS009,Invalid Email Student,invalid-email-address,CSE,2027,B
