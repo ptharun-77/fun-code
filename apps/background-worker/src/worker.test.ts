@@ -56,7 +56,7 @@ vi.mock('bullmq', () => {
     constructor(
       public readonly name: string,
       public readonly opts: unknown,
-    ) {}
+    ) { }
   }
 
   return { Worker: MockWorker, Queue: MockQueue };
@@ -1417,8 +1417,11 @@ describe('background-worker Stage 2 queues, processors, idempotency & shutdown',
     expect(id1).not.toBe(id3);
     expect(id1).toMatch(/^email-[0-9a-f]{64}$/);
     expect(id1).not.toContain(':');
-
     const store = new InMemoryFirestore();
+    store.seed('tenants/t1', {
+      id: 't1',
+      status: 'ACTIVE',
+    });
     const mockRedis = {
       status: 'ready',
       quit: vi.fn().mockResolvedValue('OK'),

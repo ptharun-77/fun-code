@@ -84,10 +84,10 @@ export class FirestoreJudgeRepository implements JudgeRepository {
   }): Promise<JudgeExecutionContext> {
     const db = this.getDb();
 
-    const [submissionSnap, versionSnap] = await Promise.all([
-      db.collection('submissions').doc(params.submissionId).get(),
-      db.collection('problemVersions').doc(params.problemVersionId).get(),
-    ]);
+    const submissionSnap = await db
+      .collection('submissions')
+      .doc(params.submissionId)
+      .get();
 
     if (!submissionSnap.exists) {
       throw new Error(`Submission "${params.submissionId}" was not found`);
@@ -100,6 +100,24 @@ export class FirestoreJudgeRepository implements JudgeRepository {
       );
     }
 
+    const problemId =
+      typeof subData['problemId'] === 'string' ? subData['problemId'] : '';
+
+    let versionSnap = problemId
+      ? await db
+          .collection('problems')
+          .doc(problemId)
+          .collection('versions')
+          .doc(params.problemVersionId)
+          .get()
+      : null;
+    if (!versionSnap || !versionSnap.exists) {
+      versionSnap = await db
+        .collection('problemVersions')
+        .doc(params.problemVersionId)
+        .get();
+    }
+
     if (!versionSnap.exists) {
       throw new Error(
         `ProblemVersion "${params.problemVersionId}" was not found`,
@@ -109,21 +127,46 @@ export class FirestoreJudgeRepository implements JudgeRepository {
     const verData = versionSnap.data() as Record<string, unknown>;
 
     let suiteSnap: admin.firestore.DocumentSnapshot | undefined;
-    if (params.testSuiteId) {
-      const candidate = await db
-        .collection('testSuites')
-        .doc(params.testSuiteId)
-        .get();
-      if (candidate.exists) {
-        suiteSnap = candidate;
+    if (problemId) {
+      const subSuitesCol = db
+        .collection('problems')
+        .doc(problemId)
+        .collection('testSuites');
+      if (params.testSuiteId) {
+        const candidate = await subSuitesCol.doc(params.testSuiteId).get();
+        if (candidate.exists) {
+          suiteSnap = candidate;
+        }
+      } else {
+        const byVersion = await subSuitesCol
+          .where('problemVersionId', '==', params.problemVersionId)
+          .limit(1)
+          .get();
+        suiteSnap = byVersion.docs[0];
+        if (!suiteSnap) {
+          const fallbackAny = await subSuitesCol.limit(1).get();
+          suiteSnap = fallbackAny.docs[0];
+        }
       }
-    } else {
-      const querySnap = await db
-        .collection('testSuites')
-        .where('problemVersionId', '==', params.problemVersionId)
-        .limit(1)
-        .get();
-      suiteSnap = querySnap.docs[0];
+    }
+
+    if (!suiteSnap || !suiteSnap.exists) {
+      if (params.testSuiteId) {
+        const candidate = await db
+          .collection('testSuites')
+          .doc(params.testSuiteId)
+          .get();
+        if (candidate.exists) {
+          suiteSnap = candidate;
+        }
+      } else {
+        const querySnap = await db
+          .collection('testSuites')
+          .where('problemVersionId', '==', params.problemVersionId)
+          .limit(1)
+          .get();
+        suiteSnap = querySnap.docs[0];
+      }
     }
 
     if (!suiteSnap || !suiteSnap.exists) {

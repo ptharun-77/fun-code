@@ -12,7 +12,7 @@ import * as admin from 'firebase-admin';
 import { FirestoreService } from '../../../common/firestore/firestore.service';
 import type { AppRequest } from '../../../common/types/request-context';
 import { FirebaseAdminService } from '../../../firebase/firebase-admin.service';
-import { IS_PUBLIC_KEY } from '../decorators/auth.decorators';
+import { IS_PUBLIC_KEY, OPTIONAL_AUTH_KEY } from '../decorators/auth.decorators';
 
 interface UserDocumentData {
   email?: string;
@@ -43,10 +43,18 @@ export class FirebaseAuthGuard implements CanActivate {
       return true;
     }
 
+    const isOptionalAuth = this.reflector.getAllAndOverride<boolean>(
+      OPTIONAL_AUTH_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+
     const request = context.switchToHttp().getRequest<AppRequest>();
     const token = this.extractBearerToken(request.header('authorization'));
 
     if (!token) {
+      if (isOptionalAuth) {
+        return true;
+      }
       throw new UnauthorizedException({
         code: 'AUTH_TOKEN_MISSING',
         message: 'Bearer authentication token is required',

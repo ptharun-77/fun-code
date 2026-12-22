@@ -72,19 +72,31 @@ export interface CertificatePdfJobPayload {
 }
 
 export interface RosterImportRow {
+  registerNo?: string;
   email: string;
   displayName: string;
   role: Role;
   department?: string;
+  program?: string;
+  academicYear?: string;
+  campus?: string;
   batch?: string;
+  section?: string;
 }
 
 export interface RosterImportJobPayload {
   importId: string;
   tenantId: string;
   actorId: string;
+  actorRole?: Role;
   csvContent: string;
+  fileName?: string;
+  mimeType?: string;
   defaultRole?: Role;
+  defaultBatchId?: string;
+  defaultSectionId?: string;
+  batchSize?: number;
+  activeUsersLimit?: number;
   sendInvitationEmails: boolean;
   correlationId: string;
   idempotencyKey: string;

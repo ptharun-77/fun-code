@@ -70,6 +70,19 @@ const RAW_DEFAULT_RUNTIMES: LanguageRuntimeConfig[] = [
     enabled: true,
     starterTemplate: 'public class Main {\n    public static void main(String[] args) {\n    }\n}\n',
   },
+  {
+    languageId: 'sqlite-3',
+    displayName: 'SQL (SQLite 3)',
+    version: '3.46.0',
+    dockerImage: 'python:3.12-alpine',
+    compileCmd: null,
+    runCmd: 'python3 /workspace/run_sql.py',
+    cpuLimit: 1,
+    memoryMb: 256,
+    timeoutMs: 2000,
+    enabled: true,
+    starterTemplate: '-- Write a single read-only SELECT query\nSELECT 1;\n',
+  },
 ];
 
 export const DEFAULT_LANGUAGE_RUNTIMES: LanguageRuntimeRegistry =
