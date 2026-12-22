@@ -9,7 +9,7 @@ import tseslint from 'typescript-eslint';
 export function createEslintConfig({
   tsconfigRootDir,
   environment = 'node',
-  ignores = ['dist/**', 'node_modules/**', 'coverage/**'],
+  ignores = ['dist/**', 'build/**', 'node_modules/**', 'coverage/**', '.git/**'],
 } = {}) {
   return tseslint.config(
     { ignores },

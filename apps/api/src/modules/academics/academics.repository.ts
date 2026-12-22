@@ -23,6 +23,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type * as admin from 'firebase-admin';
+import { randomUUID } from 'node:crypto';
 import {
   EntityNotFoundError,
   TenantIsolationError,
@@ -641,12 +642,17 @@ export class AcademicsRepository {
       byteSize: number;
       totalRows: number;
     },
-  ): Promise<{ alreadyExisted: boolean; record: Record<string, unknown> }> {
+  ): Promise<{
+    alreadyExisted: boolean;
+    claimToken?: string;
+    record: Record<string, unknown>;
+  }> {
     const validTenantId = this.assertTenantId(tenantId);
     const validId = this.assertDocId('rosterImports', input.importId);
     const globalRef = this.firestore.collection('rosterImports').doc(validId);
     const tenantRef = this.subCol(validTenantId, 'rosterImports').doc(validId);
     const serverTs = this.firestore.serverTimestamp();
+    const claimToken = randomUUID();
 
     return this.firestore.runTransaction(async (tx) => {
       const [tenantSnap, globalSnap] = await Promise.all([
@@ -677,6 +683,13 @@ export class AcademicsRepository {
               'Idempotency-Key was previously used with a different request payload',
           });
         }
+        if (existing['status'] === 'RESERVING') {
+          throw new ConflictException({
+            code: 'IDEMPOTENCY_IN_PROGRESS',
+            message:
+              'A request with this Idempotency-Key is currently in progress',
+          });
+        }
         return {
           alreadyExisted: true,
           record: existing,
@@ -689,11 +702,12 @@ export class AcademicsRepository {
         actorId: input.actorId,
         idempotencyKey: input.idempotencyKey,
         payloadHash: input.payloadHash,
+        claimToken,
         jobId: input.jobId,
         fileName: input.fileName,
         byteSize: input.byteSize,
         totalRows: input.totalRows,
-        status: 'QUEUED',
+        status: 'RESERVING',
         createdAt: serverTs,
         updatedAt: serverTs,
       };
@@ -703,8 +717,63 @@ export class AcademicsRepository {
 
       return {
         alreadyExisted: false,
+        claimToken,
         record,
       };
+    });
+  }
+
+  async finalizeQueuedImport(
+    tenantId: string,
+    importId: string,
+    jobId: string,
+    claimToken: string,
+  ): Promise<void> {
+    const validTenantId = this.assertTenantId(tenantId);
+    const validId = this.assertDocId('rosterImports', importId);
+    const globalRef = this.firestore.collection('rosterImports').doc(validId);
+    const tenantRef = this.subCol(validTenantId, 'rosterImports').doc(validId);
+    const serverTs = this.firestore.serverTimestamp();
+
+    await this.firestore.runTransaction(async (tx) => {
+      const snap = await tx.get(tenantRef);
+      const data = snap.data() ?? {};
+      if (snap.exists && data['claimToken'] === claimToken) {
+        const patch = {
+          jobId,
+          status: 'QUEUED',
+          updatedAt: serverTs,
+        };
+        tx.set(globalRef, patch, { merge: true });
+        tx.set(tenantRef, patch, { merge: true });
+      }
+    });
+  }
+
+  async releaseQueuedImportReservation(
+    tenantId: string,
+    importId: string,
+    claimToken: string,
+  ): Promise<void> {
+    const validTenantId = this.assertTenantId(tenantId);
+    const validId = this.assertDocId('rosterImports', importId);
+    const globalRef = this.firestore.collection('rosterImports').doc(validId);
+    const tenantRef = this.subCol(validTenantId, 'rosterImports').doc(validId);
+
+    await this.firestore.runTransaction(async (tx) => {
+      const [tenantSnap, globalSnap] = await Promise.all([
+        tx.get(tenantRef),
+        tx.get(globalRef),
+      ]);
+      const data = tenantSnap.data() ?? globalSnap.data() ?? {};
+      if (
+        (tenantSnap.exists || globalSnap.exists) &&
+        data['status'] === 'RESERVING' &&
+        data['claimToken'] === claimToken
+      ) {
+        tx.delete(tenantRef);
+        tx.delete(globalRef);
+      }
     });
   }
 

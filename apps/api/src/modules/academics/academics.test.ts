@@ -11,6 +11,7 @@ import {
 } from '@fun-code/contracts';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Module,
 } from '@nestjs/common';
@@ -109,6 +110,10 @@ class InMemoryTenantHierarchyFirestore {
             map.set(id, { ...prev, ...resolveObj(payload) });
             return Promise.resolve();
           },
+          delete: () => {
+            map.delete(id);
+            return Promise.resolve();
+          },
         } as unknown as admin.firestore.DocumentReference;
         return ref;
       };
@@ -199,6 +204,10 @@ class InMemoryTenantHierarchyFirestore {
               data: Record<string, unknown>,
             ) => {
               void ref.update(data);
+              return tx;
+            },
+            delete: (ref: admin.firestore.DocumentReference) => {
+              void ref.delete();
               return tx;
             },
           } as unknown as admin.firestore.Transaction;
@@ -972,6 +981,15 @@ describe('AcademicsModule (Hierarchy, Transfers, Mentors & CSV Import)', () => {
       expect(bundle.queueAdd).toHaveBeenCalledTimes(1);
 
       // 5. Concurrent commits with the same Idempotency-Key enqueue BullMQ at most once (Defect 4A)
+      // Keep the first queue enqueue open briefly so both HTTP requests genuinely overlap in flight.
+      bundle.queueAdd.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => {
+              resolve({ id: 'job-roster-2' });
+            }, 25);
+          }),
+      );
       const buildConcurrentForm = (): FormData => {
         const form = new FormData();
         form.append(
@@ -1002,6 +1020,43 @@ describe('AcademicsModule (Hierarchy, Transfers, Mentors & CSV Import)', () => {
       const concStatuses = [conc1.status, conc2.status].sort((a, b) => a - b);
       expect(concStatuses).toEqual([202, 409]);
       expect(bundle.queueAdd).toHaveBeenCalledTimes(2);
+
+      // 6. Service-level concurrent commits (without Redis) still reject concurrent in-flight reservation with 409
+      bundle.queueAdd.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => {
+              resolve({ id: 'job-roster-3' });
+            }, 25);
+          }),
+      );
+      const csvText = csvBuffer.toString('utf8');
+      const [svc1, svc2] = await Promise.allSettled([
+        bundle.service.commitStudentCsvImport('mit', 'cadmin-1', Role.COLLEGE_ADMIN, {
+          csvContent: csvText,
+          fileName: 'sample-students.csv',
+          mimeType: 'text/csv',
+          byteSize: csvBuffer.byteLength,
+          sendInvitationEmails: true,
+          idempotencyKey: 'svc-concurrent-1',
+        }),
+        bundle.service.commitStudentCsvImport('mit', 'cadmin-1', Role.COLLEGE_ADMIN, {
+          csvContent: csvText,
+          fileName: 'sample-students.csv',
+          mimeType: 'text/csv',
+          byteSize: csvBuffer.byteLength,
+          sendInvitationEmails: true,
+          idempotencyKey: 'svc-concurrent-1',
+        }),
+      ]);
+      const svcFulfilled = [svc1, svc2].filter((r) => r.status === 'fulfilled');
+      const svcRejected = [svc1, svc2].filter((r) => r.status === 'rejected');
+      expect(svcFulfilled).toHaveLength(1);
+      expect(svcRejected).toHaveLength(1);
+      expect((svcRejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+        ConflictException,
+      );
+      expect(bundle.queueAdd).toHaveBeenCalledTimes(3);
     } finally {
       await app.close();
       vi.restoreAllMocks();

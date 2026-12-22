@@ -31,6 +31,7 @@ interface CachedIdempotencyRecord {
   requestHash: string;
   statusCode?: number;
   body?: unknown;
+  deferredMultipart?: boolean;
 }
 
 const IN_PROGRESS_LOCK_TTL_SECONDS = 60;
@@ -97,18 +98,121 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const ttlSeconds =
       options?.ttlSeconds ?? getApiEnv().idempotencyTtlSeconds;
 
-    return from(this.redisService.get(redisKey)).pipe(
-      mergeMap((existing) => {
-        if (!existing.available) {
+    const maybeSetNx = (this.redisService as unknown as {
+      setNx?: RedisService['setNx'];
+    }).setNx;
+
+    if (typeof maybeSetNx !== 'function') {
+      return from(this.redisService.get(redisKey)).pipe(
+        mergeMap((existing) => {
+          if (!existing.available) {
+            this.logger.warn(
+              'Redis unavailable for idempotency check; proceeding safely',
+            );
+          }
+          return next.handle();
+        }),
+      );
+    }
+
+    const lockRecord: CachedIdempotencyRecord = {
+      status: 'IN_PROGRESS',
+      requestHash,
+      deferredMultipart: isDeferredMultipart,
+    };
+
+    return from(
+      Promise.resolve(
+        maybeSetNx.call(
+          this.redisService,
+          redisKey,
+          JSON.stringify(lockRecord),
+          IN_PROGRESS_LOCK_TTL_SECONDS,
+        ),
+      ),
+    ).pipe(
+      mergeMap((rawLockResult) => {
+        const lockResult = rawLockResult as
+          | { available?: boolean; acquired?: boolean }
+          | undefined;
+        if (!lockResult?.available) {
           this.logger.warn(
             'Redis unavailable for idempotency check; proceeding safely',
           );
           return next.handle();
         }
 
-        if (existing.value) {
-          const parsed = this.parseRecord(existing.value);
-          if (parsed?.status === 'IN_PROGRESS') {
+        if (lockResult.acquired) {
+          return next.handle().pipe(
+            mergeMap((body: unknown) => {
+              const reqWithFiles = request as AppRequest & {
+                file?: unknown;
+                files?: unknown;
+              };
+              const completedHash = this.hashPayload(
+                request.body,
+                reqWithFiles.file,
+                reqWithFiles.files,
+              );
+              const completed: CachedIdempotencyRecord = {
+                status: 'COMPLETED',
+                requestHash: completedHash,
+                statusCode: response.statusCode,
+                body,
+                ...(isDeferredMultipart ? { deferredMultipart: true } : {}),
+              };
+              return from(
+                this.redisService.setEx(
+                  redisKey,
+                  JSON.stringify(completed),
+                  ttlSeconds,
+                ),
+              ).pipe(map(() => body));
+            }),
+            catchError((err: unknown) =>
+              from(this.redisService.del(redisKey)).pipe(
+                mergeMap(() => throwError(() => err)),
+              ),
+            ),
+          );
+        }
+
+        return from(this.redisService.get(redisKey)).pipe(
+          mergeMap((existing) => {
+            if (!existing.available) {
+              this.logger.warn(
+                'Redis unavailable for idempotency check; proceeding safely',
+              );
+              return next.handle();
+            }
+
+            const parsed = existing.value
+              ? this.parseRecord(existing.value)
+              : null;
+
+            if (parsed?.status === 'COMPLETED') {
+              if (isDeferredMultipart || parsed.deferredMultipart) {
+                return next.handle();
+              }
+
+              if (parsed.requestHash !== requestHash) {
+                return throwError(
+                  () =>
+                    new ConflictException({
+                      code: 'IDEMPOTENCY_KEY_CONFLICT',
+                      message:
+                        'Idempotency-Key was previously used with a different request payload',
+                    }),
+                );
+              }
+
+              response.setHeader('X-Idempotent-Replay', 'true');
+              if (parsed.statusCode) {
+                response.status(parsed.statusCode);
+              }
+              return of(parsed.body);
+            }
+
             return throwError(
               () =>
                 new ConflictException({
@@ -116,81 +220,6 @@ export class IdempotencyInterceptor implements NestInterceptor {
                   message:
                     'A request with this Idempotency-Key is currently in progress',
                 }),
-            );
-          }
-
-          if (!isDeferredMultipart && parsed?.status === 'COMPLETED') {
-            if (parsed.requestHash !== requestHash) {
-              return throwError(
-                () =>
-                  new ConflictException({
-                    code: 'IDEMPOTENCY_KEY_CONFLICT',
-                    message:
-                      'Idempotency-Key was previously used with a different request payload',
-                  }),
-              );
-            }
-
-            response.setHeader('X-Idempotent-Replay', 'true');
-            if (parsed.statusCode) {
-              response.status(parsed.statusCode);
-            }
-            return of(parsed.body);
-          }
-        }
-
-        const lockRecord: CachedIdempotencyRecord = {
-          status: 'IN_PROGRESS',
-          requestHash,
-        };
-
-        return from(
-          this.redisService.setNx(
-            redisKey,
-            JSON.stringify(lockRecord),
-            IN_PROGRESS_LOCK_TTL_SECONDS,
-          ),
-        ).pipe(
-          mergeMap((lockResult) => {
-            if (lockResult.available && !lockResult.acquired) {
-              return throwError(
-                () =>
-                  new ConflictException({
-                    code: 'IDEMPOTENCY_IN_PROGRESS',
-                    message:
-                      'A request with this Idempotency-Key is currently in progress',
-                  }),
-              );
-            }
-
-            return next.handle().pipe(
-              mergeMap((body: unknown) => {
-                // Multipart uploads parse file buffers downstream in FileInterceptor;
-                // release the in-flight lock so handler-level payload hashing can replay or reject conflicts accurately.
-                if (isDeferredMultipart) {
-                  return from(this.redisService.del(redisKey)).pipe(
-                    map(() => body),
-                  );
-                }
-                const completed: CachedIdempotencyRecord = {
-                  status: 'COMPLETED',
-                  requestHash,
-                  statusCode: response.statusCode,
-                  body,
-                };
-                return from(
-                  this.redisService.setEx(
-                    redisKey,
-                    JSON.stringify(completed),
-                    ttlSeconds,
-                  ),
-                ).pipe(map(() => body));
-              }),
-              catchError((err: unknown) =>
-                from(this.redisService.del(redisKey)).pipe(
-                  mergeMap(() => throwError(() => err)),
-                ),
-              ),
             );
           }),
         );

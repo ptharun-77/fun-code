@@ -937,34 +937,49 @@ export class AcademicsService {
       idempotencyKey: input.idempotencyKey,
     };
 
-    const job = await this.queueService.rosterImportsQueue.add(
-      'import-students',
-      jobPayload,
-      {
-        jobId: deterministicJobId,
-      },
-    );
+    let resolvedJobId = deterministicJobId;
+    try {
+      const job = await this.queueService.rosterImportsQueue.add(
+        'import-students',
+        jobPayload,
+        {
+          jobId: deterministicJobId,
+        },
+      );
 
-    const resolvedJobId = job.id ?? deterministicJobId;
-    if (resolvedJobId !== deterministicJobId) {
-      await this.repo.updateQueuedImportJobId(tenantId, importId, resolvedJobId);
+      resolvedJobId = job.id ?? deterministicJobId;
+      if (claim.claimToken) {
+        await this.repo.finalizeQueuedImport(
+          tenantId,
+          importId,
+          resolvedJobId,
+          claim.claimToken,
+        );
+      }
+
+      await this.audit(
+        tenantId,
+        actorId,
+        actorRole,
+        'STUDENT_IMPORT_QUEUED',
+        'rosterImport',
+        importId,
+        meta,
+        {
+          fileName: input.fileName,
+          totalRows: parsedRows.length,
+          idempotencyKey: input.idempotencyKey,
+          jobId: resolvedJobId,
+        },
+      );
+    } catch (error) {
+      if (claim.claimToken) {
+        await this.repo
+          .releaseQueuedImportReservation(tenantId, importId, claim.claimToken)
+          .catch(() => undefined);
+      }
+      throw error;
     }
-
-    await this.audit(
-      tenantId,
-      actorId,
-      actorRole,
-      'STUDENT_IMPORT_QUEUED',
-      'rosterImport',
-      importId,
-      meta,
-      {
-        fileName: input.fileName,
-        totalRows: parsedRows.length,
-        idempotencyKey: input.idempotencyKey,
-        jobId: resolvedJobId,
-      },
-    );
 
     return {
       importId,
