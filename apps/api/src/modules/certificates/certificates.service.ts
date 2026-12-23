@@ -1,0 +1,292 @@
+import { Role } from '@fun-code/contracts';
+import {
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { FirestoreService } from '../../common/firestore/firestore.service';
+import type { VerifiedAuthContext } from '../../common/types/request-context';
+import { QueueService } from '../../queue/queue.service';
+import { AuditLogService } from '../platform-ops/audit-log.service';
+import type {
+  CertificateTemplateInput,
+  GenerateCertificateInput,
+  RevokeCertificateInput,
+  UpdateCertificateTemplateInput,
+} from './certificates.schemas';
+
+export type CertificateStatus = 'PENDING' | 'ACTIVE' | 'REVOKED' | 'EXPIRED';
+
+export interface CertificateTemplateRecord extends CertificateTemplateInput {
+  id: string;
+  tenantId: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CertificateRecord {
+  id: string;
+  certificateId: string;
+  tenantId: string;
+  userId: string;
+  templateId?: string;
+  studentName: string;
+  collegeName: string;
+  courseName: string;
+  score?: string;
+  grade?: string;
+  status: CertificateStatus;
+  verificationUrl: string;
+  storageKey?: string;
+  revokeReason?: string;
+  issuedAt: string;
+  expiresAt?: string;
+  revokedAt?: string;
+}
+
+/**
+ * Strictly public verification payload — NEVER contains private student data
+ * (no email, userId, phone, tenant internal notes, or assessment scores).
+ */
+export interface PublicCertificateVerification {
+  certificateId: string;
+  studentName: string;
+  collegeName: string;
+  courseName: string;
+  issuedAt: string;
+  status: 'ACTIVE' | 'REVOKED' | 'EXPIRED';
+  verificationUrl: string;
+  hasPdf: boolean;
+}
+
+@Injectable()
+export class CertificatesService {
+  constructor(
+    private readonly firestore: FirestoreService,
+    private readonly auditLogService: AuditLogService,
+    @Optional() private readonly queueService?: QueueService,
+  ) {}
+
+  // --- Templates ---
+
+  async listTemplates(tenantId: string): Promise<CertificateTemplateRecord[]> {
+    const snap = await this.firestore
+      .collection('certificateTemplates')
+      .where('tenantId', '==', tenantId)
+      .limit(100)
+      .get();
+
+    return snap.docs.map((doc) => {
+      const data = doc.data();
+      return {
+        ...data,
+        id: doc.id,
+        createdAt: this.firestore.normalizeTimestamp(data['createdAt']),
+        updatedAt: this.firestore.normalizeTimestamp(data['updatedAt']),
+      } as CertificateTemplateRecord;
+    });
+  }
+
+  async createTemplate(
+    tenantId: string,
+    actorUid: string,
+    input: CertificateTemplateInput,
+  ): Promise<CertificateTemplateRecord> {
+    const docRef = this.firestore.collection('certificateTemplates').doc();
+    const nowIso = new Date().toISOString();
+    const serverTs = this.firestore.serverTimestamp();
+
+    const record: CertificateTemplateRecord = {
+      id: docRef.id,
+      tenantId,
+      createdBy: actorUid,
+      ...input,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await docRef.set({ ...record, createdAt: serverTs, updatedAt: serverTs });
+    return record;
+  }
+
+  async updateTemplate(
+    tenantId: string,
+    templateId: string,
+    input: UpdateCertificateTemplateInput,
+  ): Promise<CertificateTemplateRecord> {
+    const docRef = this.firestore
+      .collection('certificateTemplates')
+      .doc(templateId);
+    const snap = await docRef.get();
+    if (!snap.exists || snap.data()?.['tenantId'] !== tenantId) {
+      throw new NotFoundException({
+        code: 'CERTIFICATE_TEMPLATE_NOT_FOUND',
+        message: `Certificate template "${templateId}" not found`,
+      });
+    }
+
+    const updatedAt = new Date().toISOString();
+    await docRef.set(
+      { ...input, updatedAt: this.firestore.serverTimestamp() },
+      { merge: true },
+    );
+
+    return {
+      ...(snap.data() as CertificateTemplateRecord),
+      ...input,
+      id: snap.id,
+      updatedAt,
+    };
+  }
+
+  // --- Generate / Revoke / Public Verify ---
+
+  async generateCertificate(
+    tenantId: string,
+    input: GenerateCertificateInput,
+  ): Promise<CertificateRecord> {
+    // Cryptographically random, non-guessable UUIDv4 certificateId
+    const certificateId = randomUUID();
+    const issuedAt = new Date().toISOString();
+    const verificationUrl = `/verify/${certificateId}`;
+
+    const record: CertificateRecord = {
+      id: certificateId,
+      certificateId,
+      tenantId,
+      userId: input.userId,
+      templateId: input.templateId,
+      studentName: input.studentName,
+      collegeName: input.collegeName,
+      courseName: input.courseName,
+      score: input.score,
+      grade: input.grade,
+      status: 'PENDING',
+      verificationUrl,
+      issuedAt,
+      expiresAt: input.expiresAt,
+    };
+
+    await this.firestore
+      .collection('certificates')
+      .doc(certificateId)
+      .set({
+        ...record,
+        isPublic: true,
+        createdAt: this.firestore.serverTimestamp(),
+        updatedAt: this.firestore.serverTimestamp(),
+      });
+
+    if (this.queueService) {
+      await this.queueService.certificatesPdfQueue.add(
+        'certificates-pdf',
+        {
+          certificateId,
+          tenantId,
+          userId: input.userId,
+          recipientName: input.studentName,
+          title: input.courseName,
+          verificationCode: certificateId,
+          issuedAt,
+          ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
+          idempotencyKey: `cert-pdf:${certificateId}`,
+          correlationId: certificateId,
+          forceRegenerate: false,
+        },
+        { jobId: `cert-pdf-${certificateId}` },
+      );
+    }
+
+    return record;
+  }
+
+  async revokeCertificate(
+    tenantId: string,
+    auth: VerifiedAuthContext,
+    role: Role,
+    certificateId: string,
+    input: RevokeCertificateInput,
+  ): Promise<{ certificateId: string; status: 'REVOKED'; revokedAt: string }> {
+    const docRef = this.firestore.collection('certificates').doc(certificateId);
+    const snap = await docRef.get();
+    if (!snap.exists || snap.data()?.['tenantId'] !== tenantId) {
+      throw new NotFoundException({
+        code: 'CERTIFICATE_NOT_FOUND',
+        message: `Certificate "${certificateId}" not found`,
+      });
+    }
+
+    const revokedAt = new Date().toISOString();
+    await docRef.set(
+      {
+        status: 'REVOKED',
+        revokeReason: input.reason,
+        revokedBy: auth.uid,
+        revokedAt,
+        updatedAt: this.firestore.serverTimestamp(),
+      },
+      { merge: true },
+    );
+
+    await this.auditLogService.record({
+      tenantId,
+      actorId: auth.uid,
+      actorRole: role,
+      action: 'CERTIFICATE_REVOKED',
+      targetType: 'certificate',
+      targetId: certificateId,
+      changes: {
+        reason: input.reason,
+        revokedAt,
+      },
+    });
+
+    return { certificateId, status: 'REVOKED', revokedAt };
+  }
+
+  async verifyCertificatePublic(
+    certificateId: string,
+  ): Promise<PublicCertificateVerification> {
+    const snap = await this.firestore
+      .collection('certificates')
+      .doc(certificateId)
+      .get();
+
+    if (!snap.exists) {
+      throw new NotFoundException({
+        code: 'CERTIFICATE_NOT_FOUND',
+        message: `Certificate "${certificateId}" not found`,
+      });
+    }
+
+    const data = snap.data() ?? {};
+    const rawStatus = String(data['status'] ?? 'PENDING');
+    const expiresAt =
+      typeof data['expiresAt'] === 'string' ? data['expiresAt'] : undefined;
+
+    let status: PublicCertificateVerification['status'] = 'ACTIVE';
+    if (rawStatus === 'REVOKED') {
+      status = 'REVOKED';
+    } else if (
+      rawStatus === 'EXPIRED' ||
+      (expiresAt && Date.parse(expiresAt) < Date.now())
+    ) {
+      status = 'EXPIRED';
+    }
+
+    // Return ONLY permitted public fields — never private student data
+    return {
+      certificateId: snap.id,
+      studentName: String(data['studentName'] ?? data['recipientName'] ?? ''),
+      collegeName: String(data['collegeName'] ?? ''),
+      courseName: String(data['courseName'] ?? data['title'] ?? ''),
+      issuedAt: String(data['issuedAt'] ?? ''),
+      status,
+      verificationUrl: String(data['verificationUrl'] ?? `/verify/${snap.id}`),
+      hasPdf:
+        typeof data['storageKey'] === 'string' && data['storageKey'].length > 0,
+    };
+  }
+}
