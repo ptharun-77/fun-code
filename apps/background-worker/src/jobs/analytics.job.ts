@@ -1291,3 +1291,393 @@ export async function processGrowthOrSubmissionEvent(
     };
   });
 }
+
+export interface RefreshActiveStudentWindowsResult {
+  tenantsChecked: number;
+  tenantsUpdated: number;
+  expiredStudentsRemoved: number;
+  platformUpdated: boolean;
+}
+
+/**
+ * Scheduled maintenance task that re-evaluates the 30-day rolling active-student
+ * window across all active tenants so stale activity expires even when no new
+ * growth events arrive, while preserving authoritative `tenants/{tenantId}/students`
+ * enrollment counts and synchronizing `platformAnalytics/overview`.
+ */
+export async function refreshActiveStudentWindows(deps: {
+  db: admin.firestore.Firestore;
+  minCpiSampleSize?: number;
+  now?: () => Date;
+}): Promise<RefreshActiveStudentWindowsResult> {
+  const now = (deps.now ?? (() => new Date()))();
+  const minSampleSize = deps.minCpiSampleSize ?? DEFAULT_CPI_MIN_SAMPLE_SIZE;
+  const serverTs = admin.firestore.FieldValue.serverTimestamp();
+
+  const tenantsSnap = await deps.db.collection('tenants').get();
+  let tenantsChecked = 0;
+  let tenantsUpdated = 0;
+  let expiredStudentsRemoved = 0;
+  let platformUpdated = false;
+
+  for (const tenantDoc of tenantsSnap.docs) {
+    const tenantData = tenantDoc.data() as Record<string, unknown>;
+    const rawStatus = tenantData['status'];
+    const tenantStatus =
+      typeof rawStatus === 'string' ? rawStatus : TenantStatus.ACTIVE;
+    if (tenantStatus !== (TenantStatus.ACTIVE as string)) {
+      continue;
+    }
+
+    tenantsChecked += 1;
+    const tenantId = tenantDoc.id;
+    const tenantRef = deps.db.collection('tenants').doc(tenantId);
+    const enrolledRosterSnap = await tenantRef.collection('students').get();
+
+    const enrolledStudentIds = new Set<string>();
+    for (const doc of enrolledRosterSnap.docs) {
+      const data = doc.data() as Record<string, unknown>;
+      if (!isEnrolledStudentRecord(data)) {
+        continue;
+      }
+      const canonicalStudentId =
+        typeof data['userId'] === 'string' && data['userId'].trim().length > 0
+          ? data['userId']
+          : doc.id;
+      enrolledStudentIds.add(canonicalStudentId);
+    }
+
+    const tenantOverviewRef = tenantRef
+      .collection('analyticsSnapshots')
+      .doc('overview');
+    const platformOverviewRef = deps.db
+      .collection('platformAnalytics')
+      .doc('overview');
+
+    const txResult = await deps.db.runTransaction<{
+      updated: boolean;
+      removedCount: number;
+      platformTouched: boolean;
+    }>(async (tx) => {
+      const [overviewSnap, platformSnap] = await Promise.all([
+        tx.get(tenantOverviewRef),
+        tx.get(platformOverviewRef),
+      ]);
+
+      if (!overviewSnap.exists) {
+        return { updated: false, removedCount: 0, platformTouched: false };
+      }
+
+      const prevOverview =
+        overviewSnap.data() as Partial<TenantAnalyticsOverviewSnapshot> & {
+          _sums?: {
+            avgSkillSum: number;
+            growthSum: number;
+            courseCompletionSum: number;
+            contestSum: number;
+            assessmentSum: number;
+            consistencySum: number;
+            trackedStudentCount?: number;
+          };
+          _activeStudentLastSeenAt?: Record<string, string>;
+        };
+
+      const prevActiveMap = prevOverview._activeStudentLastSeenAt ?? {};
+      const nextActiveMap: Record<string, string> = {};
+      let removedCount = 0;
+
+      for (const [uid, lastSeenIso] of Object.entries(prevActiveMap)) {
+        if (
+          enrolledStudentIds.has(uid) &&
+          typeof lastSeenIso === 'string' &&
+          isWithinActivityWindow(lastSeenIso, now)
+        ) {
+          nextActiveMap[uid] = lastSeenIso;
+        } else {
+          removedCount += 1;
+        }
+      }
+
+      const nextTotalStudents = enrolledStudentIds.size;
+      const nextActiveStudents = Object.keys(nextActiveMap).length;
+      const changed =
+        removedCount > 0 ||
+        prevOverview.activeStudents !== nextActiveStudents ||
+        prevOverview.totalStudents !== nextTotalStudents;
+
+      if (!changed) {
+        return { updated: false, removedCount: 0, platformTouched: false };
+      }
+
+      const prevSums = prevOverview._sums ?? {
+        avgSkillSum: 0,
+        growthSum: 0,
+        courseCompletionSum: 0,
+        contestSum: 0,
+        assessmentSum: 0,
+        consistencySum: 0,
+        trackedStudentCount: 0,
+      };
+      const cohortSize = Math.max(
+        prevSums.trackedStudentCount ?? 0,
+        nextActiveStudents,
+      );
+      const avgSkill = cohortSize > 0 ? prevSums.avgSkillSum / cohortSize : 0;
+      const avgGrowth = cohortSize > 0 ? prevSums.growthSum / cohortSize : 0;
+      const avgCourseCompletion =
+        cohortSize > 0 ? prevSums.courseCompletionSum / cohortSize : 0;
+      const avgContest = cohortSize > 0 ? prevSums.contestSum / cohortSize : 0;
+      const avgAssessment =
+        cohortSize > 0 ? prevSums.assessmentSum / cohortSize : 0;
+      const avgConsistency =
+        cohortSize > 0 ? prevSums.consistencySum / cohortSize : 0;
+      const participation =
+        nextTotalStudents > 0
+          ? (nextActiveStudents / nextTotalStudents) * 100
+          : 0;
+
+      const cpi = computeCollegePerformanceIndex({
+        avgSkill,
+        growth: avgGrowth,
+        courseCompletion: avgCourseCompletion,
+        contest: avgContest,
+        assessment: avgAssessment,
+        participation,
+        consistency: avgConsistency,
+        actualSampleSize: nextActiveStudents,
+        minimumSampleSize: minSampleSize,
+      });
+
+      const refreshedAtIso = now.toISOString();
+      const totalSubProcessed = prevOverview.totalSubmissionsProcessed ?? 0;
+      const acceptedSubProcessed = prevOverview.acceptedSubmissionsProcessed ?? 0;
+      const tenantName =
+        typeof prevOverview.tenantName === 'string' &&
+        prevOverview.tenantName.trim()
+          ? prevOverview.tenantName
+          : typeof tenantData['name'] === 'string' && tenantData['name'].trim()
+            ? tenantData['name']
+            : tenantId;
+
+      tx.set(
+        tenantOverviewRef,
+        {
+          totalStudents: nextTotalStudents,
+          activeStudents: nextActiveStudents,
+          collegePerformanceIndex: cpi,
+          _activeStudentLastSeenAt: nextActiveMap,
+          updatedAt: refreshedAtIso,
+          updatedAtServer: serverTs,
+        },
+        { merge: true },
+      );
+
+      let platformTouched = false;
+      if (platformSnap.exists) {
+        const prevPlatform =
+          platformSnap.data() as Partial<PlatformAnalyticsOverviewSnapshot>;
+        const tenantSummaries: Record<string, PlatformTopCollegeEntry> = {
+          ...(prevPlatform.tenantSummaries ?? {}),
+          [tenantId]: {
+            tenantId,
+            tenantName,
+            cpiScore: cpi.normalizedScore,
+            activeStudents: nextActiveStudents,
+            totalStudents: nextTotalStudents,
+            avgGrowthScore: round2(avgGrowth),
+            passRate:
+              totalSubProcessed > 0
+                ? round2((acceptedSubProcessed / totalSubProcessed) * 100)
+                : 0,
+          },
+        };
+
+        const allColleges = Object.values(tenantSummaries);
+        const topColleges = [...allColleges]
+          .sort((a, b) => {
+            const aScore = a.cpiScore ?? a.avgGrowthScore;
+            const bScore = b.cpiScore ?? b.avgGrowthScore;
+            return bScore - aScore;
+          })
+          .slice(0, 10);
+
+        const totalTenants = allColleges.length;
+        const globalTotalStudents = allColleges.reduce(
+          (s, c) => s + c.totalStudents,
+          0,
+        );
+        const globalActiveStudents = allColleges.reduce(
+          (s, c) => s + c.activeStudents,
+          0,
+        );
+        const globalAvgGrowth =
+          totalTenants > 0
+            ? round2(
+                allColleges.reduce((s, c) => s + c.avgGrowthScore, 0) /
+                  totalTenants,
+              )
+            : 0;
+        const globalAvgPassRate =
+          totalTenants > 0
+            ? round2(
+                allColleges.reduce((s, c) => s + c.passRate, 0) / totalTenants,
+              )
+            : 0;
+
+        tx.set(
+          platformOverviewRef,
+          {
+            globalKpis: {
+              totalTenants,
+              activeTenants: totalTenants,
+              totalStudents: globalTotalStudents,
+              activeStudents: globalActiveStudents,
+              totalSubmissionsProcessed:
+                prevPlatform.globalKpis?.totalSubmissionsProcessed ?? 0,
+              avgGrowthScore: globalAvgGrowth,
+              avgPassRate: globalAvgPassRate,
+            },
+            topColleges,
+            tenantSummaries,
+            updatedAt: refreshedAtIso,
+            updatedAtServer: serverTs,
+          },
+          { merge: true },
+        );
+        platformTouched = true;
+      }
+
+      return {
+        updated: true,
+        removedCount,
+        platformTouched,
+      };
+    });
+
+    if (txResult.updated) {
+      tenantsUpdated += 1;
+      expiredStudentsRemoved += txResult.removedCount;
+      if (txResult.platformTouched) {
+        platformUpdated = true;
+      }
+    }
+  }
+
+  return {
+    tenantsChecked,
+    tenantsUpdated,
+    expiredStudentsRemoved,
+    platformUpdated,
+  };
+}
+
+/**
+ * Fallback recovery relay for `growthEventsOutbox` entries that remained PENDING after a
+ * judge-worker Redis outage or crash. Consumes via `processGrowthOrSubmissionEvent`
+ * (idempotent via `analyticsProcessedEvents/{dedupId}`) and marks outbox COMPLETED.
+ */
+export async function relayPendingGrowthOutboxFromBackground(deps: {
+  db: admin.firestore.Firestore;
+  now?: () => Date;
+  limit?: number;
+  leaseMs?: number;
+}): Promise<number> {
+  const nowFn = deps.now ?? (() => new Date());
+  const limit = deps.limit ?? 25;
+  const leaseMs = deps.leaseMs ?? 30_000;
+
+  const pendingSnap = await deps.db
+    .collection('growthEventsOutbox')
+    .where('status', '==', 'PENDING')
+    .limit(limit)
+    .get();
+
+  let recovered = 0;
+
+  for (const doc of pendingSnap.docs) {
+    const outboxId = doc.id;
+    const outboxRef = deps.db.collection('growthEventsOutbox').doc(outboxId);
+
+    const claimedPayload = await deps.db.runTransaction(async (tx) => {
+      const snap = await tx.get(outboxRef);
+      if (!snap.exists) {
+        return null;
+      }
+      const data = snap.data() ?? {};
+      if (data['status'] === 'COMPLETED' || !data['payload']) {
+        return null;
+      }
+      const nowMs = nowFn().getTime();
+      const leaseExpiresAtMs = Number(data['relayLeaseExpiresAtMs'] ?? 0);
+      if (leaseExpiresAtMs > nowMs) {
+        return null;
+      }
+      const parsed = growthEventJobSchema.parse(data['payload']);
+      tx.set(
+        outboxRef,
+        {
+          relayLeaseExpiresAtMs: nowMs + leaseMs,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+      return parsed;
+    });
+
+    if (!claimedPayload) {
+      continue;
+    }
+
+    try {
+      await processGrowthOrSubmissionEvent(claimedPayload, {
+        db: deps.db,
+        now: nowFn,
+      });
+
+      const subRef = deps.db
+        .collection('submissions')
+        .doc(claimedPayload.submissionId);
+      const serverTs = admin.firestore.FieldValue.serverTimestamp();
+      const publishedAt = nowFn().toISOString();
+
+      await deps.db.runTransaction(async (tx) => {
+        const subSnap = await tx.get(subRef);
+        tx.set(
+          outboxRef,
+          {
+            status: 'COMPLETED',
+            publishedAt,
+            updatedAt: serverTs,
+          },
+          { merge: true },
+        );
+        if (subSnap.exists) {
+          const subData = subSnap.data() ?? {};
+          if (subData['tenantId'] === claimedPayload.tenantId) {
+            tx.set(
+              subRef,
+              {
+                growthEventEnqueued: true,
+                updatedAt: serverTs,
+              },
+              { merge: true },
+            );
+          }
+        }
+      });
+
+      recovered += 1;
+    } catch {
+      // Release lease on error so next tick or judge-worker retry can recover
+      await outboxRef.set(
+        {
+          relayLeaseExpiresAtMs: 0,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+  }
+
+  return recovered;
+}

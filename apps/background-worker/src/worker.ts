@@ -20,6 +20,8 @@ import {
 import {
   type AnalyticsEventProcessResult,
   processGrowthOrSubmissionEvent,
+  refreshActiveStudentWindows,
+  relayPendingGrowthOutboxFromBackground,
 } from './jobs/analytics.job.js';
 import {
   type AnalyticsAggregateResult,
@@ -295,11 +297,14 @@ export function createBackgroundWorker(
     }
     recoveryInFlight = true;
     try {
+      const db = getDb();
       await deadLetterService.recoverPendingDeadLetters();
       await relayPendingUsageOutbox({
-        db: getDb(),
+        db,
         enqueueUsageAlert,
       });
+      await relayPendingGrowthOutboxFromBackground({ db });
+      await refreshActiveStudentWindows({ db });
     } catch {
       // Recovery errors are handled internally per step; never crash the worker
     } finally {

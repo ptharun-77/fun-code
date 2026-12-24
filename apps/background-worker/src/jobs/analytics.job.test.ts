@@ -13,6 +13,7 @@ import {
   computeCollegePerformanceIndex,
   MAX_RECENT_PROBLEM_HISTORY,
   processGrowthOrSubmissionEvent,
+  refreshActiveStudentWindows,
 } from './analytics.job.js';
 
 class InMemoryAnalyticsWorkerFirestore {
@@ -646,4 +647,110 @@ describe('analytics.job (Materialized Snapshots & CPI Aggregator)', () => {
     expect(platformOverview.topColleges[0]?.totalStudents).toBe(3);
     expect(platformOverview.topColleges[0]?.activeStudents).toBe(1);
   }, 15_000);
+
+  it('expires stale 30-day activeStudents via scheduled refresh without any new growth events while preserving totalStudents', async () => {
+    const store = new InMemoryAnalyticsWorkerFirestore();
+    store.seed('tenants/t-exp', {
+      id: 't-exp',
+      name: 'Expiry College',
+      status: TenantStatus.ACTIVE,
+    });
+    store.seed('tenants/t-exp/students/stu-1', {
+      id: 'stu-1',
+      userId: 'stu-1',
+      status: AccountStatus.ACTIVE,
+      departmentId: 'cse',
+      batchId: 'b26',
+    });
+    store.seed('tenants/t-exp/students/stu-2', {
+      id: 'stu-2',
+      userId: 'stu-2',
+      status: AccountStatus.ACTIVE,
+      departmentId: 'cse',
+      batchId: 'b26',
+    });
+
+    const db = store.asFirestore();
+    const day0 = () => new Date('2026-12-01T10:00:00.000Z');
+
+    await processGrowthOrSubmissionEvent(
+      {
+        submissionId: 'sub-day0',
+        tenantId: 't-exp',
+        userId: 'stu-1',
+        problemId: 'prob-1',
+        problemVersionId: 'v1',
+        verdict: Verdict.ACCEPTED,
+        score: 100,
+        passedCount: 5,
+        totalCount: 5,
+        completedAt: '2026-12-01T09:55:00.000Z',
+        idempotencyKey: 'k-day0',
+        skillIds: ['arrays-hashing'],
+        difficulty: DifficultyLevel.MEDIUM,
+      },
+      { db, minCpiSampleSize: 1, now: day0 },
+    );
+
+    const beforeExpiry = store.docs.get(
+      'tenants/t-exp/analyticsSnapshots/overview',
+    ) as Record<string, unknown>;
+    expect(beforeExpiry['totalStudents']).toBe(2);
+    expect(beforeExpiry['activeStudents']).toBe(1);
+    expect(
+      (beforeExpiry['collegePerformanceIndex'] as { eligible: boolean })
+        .eligible,
+    ).toBe(true);
+
+    // Advance time by 31 days (> 30d window) WITHOUT any new growth events
+    const day31 = () => new Date('2027-01-01T12:00:00.000Z');
+    const refreshRes = await refreshActiveStudentWindows({
+      db,
+      minCpiSampleSize: 1,
+      now: day31,
+    });
+
+    expect(refreshRes).toEqual({
+      tenantsChecked: 1,
+      tenantsUpdated: 1,
+      expiredStudentsRemoved: 1,
+      platformUpdated: true,
+    });
+
+    const afterExpiry = store.docs.get(
+      'tenants/t-exp/analyticsSnapshots/overview',
+    ) as Record<string, unknown>;
+    expect(afterExpiry['totalStudents']).toBe(2);
+    expect(afterExpiry['activeStudents']).toBe(0);
+    const expiredCpi = afterExpiry['collegePerformanceIndex'] as {
+      eligible: boolean;
+      normalizedScore: number | null;
+      actualSampleSize: number;
+    };
+    expect(expiredCpi.eligible).toBe(false);
+    expect(expiredCpi.normalizedScore).toBeNull();
+    expect(expiredCpi.actualSampleSize).toBe(0);
+
+    const platformOverview = store.docs.get('platformAnalytics/overview') as {
+      globalKpis: { totalStudents: number; activeStudents: number };
+      topColleges: Array<{
+        tenantId: string;
+        totalStudents: number;
+        activeStudents: number;
+      }>;
+    };
+    expect(platformOverview.globalKpis.totalStudents).toBe(2);
+    expect(platformOverview.globalKpis.activeStudents).toBe(0);
+    expect(platformOverview.topColleges[0]?.activeStudents).toBe(0);
+    expect(platformOverview.topColleges[0]?.totalStudents).toBe(2);
+
+    // Running refresh again immediately is an idempotent no-op
+    const secondRefresh = await refreshActiveStudentWindows({
+      db,
+      minCpiSampleSize: 1,
+      now: day31,
+    });
+    expect(secondRefresh.tenantsUpdated).toBe(0);
+    expect(secondRefresh.expiredStudentsRemoved).toBe(0);
+  });
 });
