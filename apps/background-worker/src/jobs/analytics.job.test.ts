@@ -1,4 +1,5 @@
 import {
+  AccountStatus,
   DifficultyLevel,
   TenantStatus,
   Verdict,
@@ -6,9 +7,11 @@ import {
 import * as admin from 'firebase-admin';
 import { describe, expect, it } from 'vitest';
 import {
+  ACTIVE_STUDENT_WINDOW_DAYS,
   classifyStudentHealth,
   CPI_WEIGHTS,
   computeCollegePerformanceIndex,
+  MAX_RECENT_PROBLEM_HISTORY,
   processGrowthOrSubmissionEvent,
 } from './analytics.job.js';
 
@@ -40,6 +43,21 @@ class InMemoryAnalyticsWorkerFirestore {
 
     const makeCol = (colPath: string) => ({
       doc: (id: string) => makeDocRef(`${colPath}/${id}`),
+      get: () => {
+        const prefix = `${colPath}/`;
+        const docs = Array.from(this.docs.entries())
+          .filter(([key]) => {
+            if (!key.startsWith(prefix)) {
+              return false;
+            }
+            return !key.slice(prefix.length).includes('/');
+          })
+          .map(([key, data]) => ({
+            id: key.slice(prefix.length),
+            data: () => data,
+          }));
+        return Promise.resolve({ docs });
+      },
     });
 
     return {
@@ -196,6 +214,15 @@ describe('analytics.job (Materialized Snapshots & CPI Aggregator)', () => {
     expect(skillAfterRepeat?.['masteryScore']).toBe(firstMastery);
     expect(Number(skillAfterRepeat?.['masteryScore'])).toBeLessThanOrEqual(55);
 
+    // Seed second enrolled student in MIT roster
+    store.seed('tenants/mit/students/stu-2', {
+      id: 'stu-2',
+      userId: 'stu-2',
+      displayName: 'Bob',
+      departmentId: 'dept-cse',
+      batchId: 'batch-2026',
+    });
+
     // Second active student unlocks CPI minimum sample size (2)
     await processGrowthOrSubmissionEvent(
       {
@@ -332,4 +359,291 @@ describe('analytics.job (Materialized Snapshots & CPI Aggregator)', () => {
       ),
     ).rejects.toThrow();
   });
+
+  it('bounds solvedProblemIds and attemptedProblemIds while preserving permanent deduplication, counts, and mastery', async () => {
+    const store = new InMemoryAnalyticsWorkerFirestore();
+    store.seed('tenants/mit', {
+      id: 'mit',
+      name: 'MIT Engineering',
+      status: TenantStatus.ACTIVE,
+    });
+    store.seed('tenants/mit/students/stu-bounded', {
+      id: 'stu-bounded',
+      userId: 'stu-bounded',
+      departmentId: 'dept-cse',
+      batchId: 'batch-2026',
+      status: AccountStatus.ACTIVE,
+    });
+
+    const db = store.asFirestore();
+    const fixedNow = () => new Date('2026-12-21T12:00:00.000Z');
+    const totalProblems = MAX_RECENT_PROBLEM_HISTORY + 15; // 65 > 50 cap
+
+    for (let i = 1; i <= totalProblems; i += 1) {
+      await processGrowthOrSubmissionEvent(
+        {
+          submissionId: `sub-b-${i}`,
+          tenantId: 'mit',
+          userId: 'stu-bounded',
+          problemId: `prob-${i}`,
+          problemVersionId: 'v1',
+          verdict: Verdict.ACCEPTED,
+          score: 100,
+          passedCount: 5,
+          totalCount: 5,
+          completedAt: '2026-12-21T11:00:00.000Z',
+          idempotencyKey: `evt-b-${i}`,
+          skillIds: ['arrays-hashing'],
+          difficulty: i <= totalProblems - 5 ? DifficultyLevel.EASY : DifficultyLevel.MEDIUM,
+        },
+        { db, now: fixedNow },
+      );
+    }
+
+    const snapBeforeRepeat = store.docs.get(
+      'users/stu-bounded/skillSnapshots/arrays-hashing',
+    ) as Record<string, unknown>;
+    const solvedArr = snapBeforeRepeat['solvedProblemIds'] as string[];
+    const attemptedArr = snapBeforeRepeat['attemptedProblemIds'] as string[];
+    expect(solvedArr.length).toBe(MAX_RECENT_PROBLEM_HISTORY);
+    expect(attemptedArr.length).toBe(MAX_RECENT_PROBLEM_HISTORY);
+    // Oldest problem 'prob-1' was evicted from the bounded preview arrays
+    expect(solvedArr).not.toContain('prob-1');
+    expect(attemptedArr).not.toContain('prob-1');
+    expect(snapBeforeRepeat['distinctEasySolved']).toBe(totalProblems - 5);
+    expect(snapBeforeRepeat['distinctMediumSolved']).toBe(5);
+    expect(snapBeforeRepeat['solvedCount']).toBe(totalProblems);
+    expect(snapBeforeRepeat['attemptCount']).toBe(totalProblems);
+    const masteryAfter65 = Number(snapBeforeRepeat['masteryScore']);
+
+    // Reprocess exact same submission (idempotencyKey) -> no-op
+    const dedupReplay = await processGrowthOrSubmissionEvent(
+      {
+        submissionId: 'sub-b-1',
+        tenantId: 'mit',
+        userId: 'stu-bounded',
+        problemId: 'prob-1',
+        problemVersionId: 'v1',
+        verdict: Verdict.ACCEPTED,
+        score: 100,
+        passedCount: 5,
+        totalCount: 5,
+        completedAt: '2026-12-21T11:00:00.000Z',
+        idempotencyKey: 'evt-b-1',
+        skillIds: ['arrays-hashing'],
+        difficulty: DifficultyLevel.EASY,
+      },
+      { db, now: fixedNow },
+    );
+    expect(dedupReplay.deduplicated).toBe(true);
+
+    // Submit a brand new accepted submission for evicted 'prob-1':
+    // bounded array no longer has 'prob-1', yet permanent marker prevents inflating distinct counts!
+    await processGrowthOrSubmissionEvent(
+      {
+        submissionId: 'sub-b-repeat-evicted',
+        tenantId: 'mit',
+        userId: 'stu-bounded',
+        problemId: 'prob-1',
+        problemVersionId: 'v1',
+        verdict: Verdict.ACCEPTED,
+        score: 100,
+        passedCount: 5,
+        totalCount: 5,
+        completedAt: '2026-12-21T11:30:00.000Z',
+        idempotencyKey: 'evt-b-repeat-evicted',
+        skillIds: ['arrays-hashing'],
+        difficulty: DifficultyLevel.EASY,
+      },
+      { db, now: fixedNow },
+    );
+
+    const snapAfterRepeat = store.docs.get(
+      'users/stu-bounded/skillSnapshots/arrays-hashing',
+    ) as Record<string, unknown>;
+    expect((snapAfterRepeat['solvedProblemIds'] as string[]).length).toBe(
+      MAX_RECENT_PROBLEM_HISTORY,
+    );
+    expect((snapAfterRepeat['attemptedProblemIds'] as string[]).length).toBe(
+      MAX_RECENT_PROBLEM_HISTORY,
+    );
+    expect(snapAfterRepeat['distinctEasySolved']).toBe(totalProblems - 5);
+    expect(snapAfterRepeat['distinctMediumSolved']).toBe(5);
+    expect(snapAfterRepeat['solvedCount']).toBe(totalProblems + 1);
+    expect(snapAfterRepeat['attemptCount']).toBe(totalProblems + 1);
+    expect(snapAfterRepeat['evidenceCount']).toBe(totalProblems);
+    expect(Number(snapAfterRepeat['masteryScore'])).toBe(masteryAfter65);
+  }, 15_000);
+
+  it('computes totalStudents from enrollment roster, activeStudents within 30d window, ignores non-enrolled users, and syncs platform KPIs', async () => {
+    const store = new InMemoryAnalyticsWorkerFirestore();
+    store.seed('tenants/t-acc', {
+      id: 't-acc',
+      name: 'Accurate College',
+      status: TenantStatus.ACTIVE,
+    });
+
+    // 3 authoritatively enrolled students (1 with active event, 1 with stale event, 1 with no activity)
+    // plus 1 withdrawn/deleted record that must NOT count toward enrolled totalStudents.
+    store.seed('tenants/t-acc/students/stu-active', {
+      id: 'stu-active',
+      userId: 'stu-active',
+      status: AccountStatus.ACTIVE,
+      departmentId: 'cse',
+      batchId: 'b26',
+    });
+    store.seed('tenants/t-acc/students/stu-idle', {
+      id: 'stu-idle',
+      userId: 'stu-idle',
+      status: AccountStatus.ACTIVE,
+      departmentId: 'cse',
+      batchId: 'b26',
+    });
+    store.seed('tenants/t-acc/students/stu-stale', {
+      id: 'stu-stale',
+      userId: 'stu-stale',
+      status: AccountStatus.ACTIVE,
+      departmentId: 'cse',
+      batchId: 'b26',
+    });
+    store.seed('tenants/t-acc/students/stu-withdrawn', {
+      id: 'stu-withdrawn',
+      userId: 'stu-withdrawn',
+      status: AccountStatus.DELETED,
+      departmentId: 'cse',
+      batchId: 'b26',
+    });
+
+    const db = store.asFirestore();
+    const now = () => new Date('2026-12-21T12:00:00.000Z');
+
+    // Case 1 & 2: Enrolled student with qualifying activity + enrolled stu-idle with NO activity
+    await processGrowthOrSubmissionEvent(
+      {
+        submissionId: 's1',
+        tenantId: 't-acc',
+        userId: 'stu-active',
+        problemId: 'p1',
+        problemVersionId: 'v1',
+        verdict: Verdict.ACCEPTED,
+        score: 100,
+        passedCount: 5,
+        totalCount: 5,
+        completedAt: '2026-12-20T12:00:00.000Z',
+        idempotencyKey: 'k-s1',
+        skillIds: ['arrays-hashing'],
+        difficulty: DifficultyLevel.MEDIUM,
+      },
+      { db, minCpiSampleSize: 1, now },
+    );
+
+    // Case 4: Duplicate/additional events from the SAME student keep distinct activeStudents = 1
+    await processGrowthOrSubmissionEvent(
+      {
+        submissionId: 's2',
+        tenantId: 't-acc',
+        userId: 'stu-active',
+        problemId: 'p2',
+        problemVersionId: 'v1',
+        verdict: Verdict.ACCEPTED,
+        score: 100,
+        passedCount: 5,
+        totalCount: 5,
+        completedAt: '2026-12-21T10:00:00.000Z',
+        idempotencyKey: 'k-s2',
+        skillIds: ['arrays-hashing'],
+        difficulty: DifficultyLevel.MEDIUM,
+      },
+      { db, minCpiSampleSize: 1, now },
+    );
+
+    // Replay same idempotency key does NOT increment global/tenant submissions
+    await processGrowthOrSubmissionEvent(
+      {
+        submissionId: 's2',
+        tenantId: 't-acc',
+        userId: 'stu-active',
+        problemId: 'p2',
+        problemVersionId: 'v1',
+        verdict: Verdict.ACCEPTED,
+        score: 100,
+        passedCount: 5,
+        totalCount: 5,
+        completedAt: '2026-12-21T10:00:00.000Z',
+        idempotencyKey: 'k-s2',
+        skillIds: ['arrays-hashing'],
+        difficulty: DifficultyLevel.MEDIUM,
+      },
+      { db, minCpiSampleSize: 1, now },
+    );
+
+    // Case 5: Enrolled student with activity OUTSIDE the 30-day window (45 days old)
+    const outsideWindowIso = new Date(
+      now().getTime() - (ACTIVE_STUDENT_WINDOW_DAYS + 15) * 24 * 60 * 60 * 1000,
+    ).toISOString();
+    await processGrowthOrSubmissionEvent(
+      {
+        submissionId: 's-stale',
+        tenantId: 't-acc',
+        userId: 'stu-stale',
+        problemId: 'p3',
+        problemVersionId: 'v1',
+        verdict: Verdict.ACCEPTED,
+        score: 100,
+        passedCount: 5,
+        totalCount: 5,
+        completedAt: outsideWindowIso,
+        idempotencyKey: 'k-s-stale',
+        skillIds: ['arrays-hashing'],
+        difficulty: DifficultyLevel.EASY,
+      },
+      { db, minCpiSampleSize: 1, now },
+    );
+
+    // Case 3: Non-enrolled user with qualifying timestamp must NOT affect totalStudents or activeStudents
+    await processGrowthOrSubmissionEvent(
+      {
+        submissionId: 's-outsider',
+        tenantId: 't-acc',
+        userId: 'outsider-99',
+        problemId: 'p4',
+        problemVersionId: 'v1',
+        verdict: Verdict.ACCEPTED,
+        score: 100,
+        passedCount: 5,
+        totalCount: 5,
+        completedAt: '2026-12-21T11:30:00.000Z',
+        idempotencyKey: 'k-outsider',
+        skillIds: ['arrays-hashing'],
+        difficulty: DifficultyLevel.HARD,
+      },
+      { db, minCpiSampleSize: 1, now },
+    );
+
+    const tenantOverview = store.docs.get(
+      'tenants/t-acc/analyticsSnapshots/overview',
+    ) as Record<string, unknown>;
+    expect(tenantOverview['totalStudents']).toBe(3);
+    expect(tenantOverview['activeStudents']).toBe(1);
+    expect(tenantOverview['totalSubmissionsProcessed']).toBe(3);
+    expect(tenantOverview['acceptedSubmissionsProcessed']).toBe(3);
+
+    const platformOverview = store.docs.get('platformAnalytics/overview') as {
+      globalKpis: {
+        totalStudents: number;
+        activeStudents: number;
+        totalSubmissionsProcessed: number;
+      };
+      topColleges: Array<{
+        tenantId: string;
+        totalStudents: number;
+        activeStudents: number;
+      }>;
+    };
+    expect(platformOverview.globalKpis.totalStudents).toBe(3);
+    expect(platformOverview.globalKpis.activeStudents).toBe(1);
+    expect(platformOverview.globalKpis.totalSubmissionsProcessed).toBe(3);
+    expect(platformOverview.topColleges[0]?.totalStudents).toBe(3);
+    expect(platformOverview.topColleges[0]?.activeStudents).toBe(1);
+  }, 15_000);
 });

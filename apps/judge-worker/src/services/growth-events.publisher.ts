@@ -2,6 +2,7 @@ import {
   type GrowthEventJobPayload,
   QueueName,
 } from '@fun-code/contracts';
+import { growthEventJobSchema } from '@fun-code/validation';
 import type { Queue } from 'bullmq';
 
 export interface GrowthEventPublisher {
@@ -16,8 +17,12 @@ export class BullMqGrowthEventPublisher implements GrowthEventPublisher {
   }
 
   async enqueueGrowthEvent(payload: GrowthEventJobPayload): Promise<string> {
-    const jobId = this.buildJobId(payload.tenantId, payload.submissionId);
-    await this.growthQueue.add(QueueName.GROWTH_EVENTS, payload, {
+    const validatedPayload = growthEventJobSchema.parse(payload);
+    const jobId = this.buildJobId(
+      validatedPayload.tenantId,
+      validatedPayload.submissionId,
+    );
+    await this.growthQueue.add(QueueName.GROWTH_EVENTS, validatedPayload, {
       jobId,
       attempts: 3,
       backoff: {

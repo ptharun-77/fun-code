@@ -33,7 +33,38 @@ export interface Student360Response {
   recommendations: SkillRecommendation[];
 }
 
-function escapeCsvCell(value: unknown): string {
+function hasCsvFormulaPrefix(value: string): boolean {
+  for (const ch of value) {
+    const codePoint = ch.codePointAt(0) ?? 0;
+    if (codePoint <= 0x20 || codePoint === 0x7f || /\s/u.test(ch)) {
+      continue;
+    }
+    return ch === '=' || ch === '+' || ch === '-' || ch === '@';
+  }
+  return false;
+}
+
+/**
+ * Escapes and sanitizes a CSV cell against formula/DDE injection (OWASP CSV Injection).
+ *
+ * Strategy:
+ * - Finite JavaScript numbers and booleans are formatted directly so legitimate numeric
+ *   and boolean analytics columns remain machine-readable.
+ * - Any string (or serialized object) whose value starts with `=`, `+`, `-`, or `@` —
+ *   including when preceded by Unicode whitespace or ASCII control characters
+ *   (`U+0000`–`U+001F`, `U+007F`) — is neutralized by prepending a single quote (`'`)
+ *   BEFORE RFC-4180 quoting.
+ * - Any cell containing `,`, `"`, `\n`, or `\r` is wrapped in double quotes with internal
+ *   double quotes doubled (`""`).
+ *
+ * Limitations:
+ * - Opening the exported `.csv` in Excel, Google Sheets, or LibreOffice Calc treats the
+ *   cell as plain text, while plain-text or programmatic CSV parsers will observe the
+ *   leading `'` character on neutralized cells.
+ * - If downstream consumers require un-prefixed display strings alongside active formula
+ *   safety, migrating the export format to typed XLSX (`t="s"`) is required.
+ */
+export function escapeCsvCell(value: unknown): string {
   const raw =
     value === undefined || value === null
       ? ''
@@ -42,15 +73,21 @@ function escapeCsvCell(value: unknown): string {
         : typeof value === 'number' || typeof value === 'boolean'
           ? String(value)
           : JSON.stringify(value);
+
+  const isNumericOrBoolean =
+    typeof value === 'number' || typeof value === 'boolean';
+  const safeValue =
+    !isNumericOrBoolean && hasCsvFormulaPrefix(raw) ? `'${raw}` : raw;
+
   if (
-    raw.includes(',') ||
-    raw.includes('"') ||
-    raw.includes('\n') ||
-    raw.includes('\r')
+    safeValue.includes(',') ||
+    safeValue.includes('"') ||
+    safeValue.includes('\n') ||
+    safeValue.includes('\r')
   ) {
-    return `"${raw.replace(/"/g, '""')}"`;
+    return `"${safeValue.replace(/"/g, '""')}"`;
   }
-  return raw;
+  return safeValue;
 }
 
 @Injectable()
@@ -276,9 +313,15 @@ export class AnalyticsService {
 
     const raw = overviewSnap.data() as TenantAnalyticsOverviewSnapshot & {
       _sums?: unknown;
+      _activeStudentLastSeenAt?: unknown;
       updatedAtServer?: unknown;
     };
-    const { _sums: _ignoredSums, updatedAtServer: _ignoredTs, ...clean } = raw;
+    const {
+      _sums: _ignoredSums,
+      _activeStudentLastSeenAt: _ignoredActiveMap,
+      updatedAtServer: _ignoredTs,
+      ...clean
+    } = raw;
     return clean;
   }
 

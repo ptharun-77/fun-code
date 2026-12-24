@@ -1,4 +1,5 @@
 import {
+  AccountStatus,
   type CollegePerformanceIndex,
   type CollegePerformanceIndexWeights,
   DifficultyLevel,
@@ -21,6 +22,33 @@ import * as admin from 'firebase-admin';
 import { createHash } from 'node:crypto';
 
 export const DEFAULT_CPI_MIN_SAMPLE_SIZE = 5;
+
+/**
+ * Maximum number of recent distinct problem IDs retained inline on each
+ * `UserSkillSnapshot.solvedProblemIds` and `attemptedProblemIds` array.
+ *
+ * Strategy & Limitations:
+ * - Bounding inline history arrays keeps `users/{uid}/skillSnapshots/{skillId}` well
+ *   below Firestore's 1 MiB document size limit regardless of lifetime submission volume.
+ * - Permanent per-(skill, problem) attempted/solved deduplication is preserved in
+ *   `users/{uid}/skillProblemHistory/{sha256(skillId:problemId)}` (and per-student
+ *   difficulty solved state in `tenants/{tenantId}/studentSnapshots/{uid}/problemHistory/{sha256(problemId)}`),
+ *   so evicting older IDs from the 50-item recent window NEVER resets counts,
+ *   re-unlocks mastery caps, or causes duplicate solves to inflate distinct counts.
+ * - Limitation: Full lifetime problem-ID history requires querying the
+ *   `skillProblemHistory` subcollection rather than reading the 50-item snapshot preview
+ *   array, and adds one transactional `tx.get` + `tx.set` per target skill per event.
+ */
+export const MAX_RECENT_PROBLEM_HISTORY = 50;
+
+/**
+ * Rolling activity window (days) used to classify enrolled students as active on
+ * `tenants/{tenantId}/analyticsSnapshots/overview`.
+ */
+export const ACTIVE_STUDENT_WINDOW_DAYS = 30;
+const ACTIVE_STUDENT_WINDOW_MS =
+  ACTIVE_STUDENT_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+const FUTURE_ACTIVITY_SKEW_MS = 5 * 60 * 1000;
 
 export const CPI_WEIGHTS: CollegePerformanceIndexWeights = {
   avgSkill: 0.3,
@@ -345,12 +373,64 @@ function asDifficultyLevel(raw: unknown): DifficultyLevel {
   return DifficultyLevel.EASY;
 }
 
+function appendBoundedUnique(
+  existing: readonly string[] | undefined,
+  item: string,
+  maxItems: number = MAX_RECENT_PROBLEM_HISTORY,
+): string[] {
+  const next = (existing ?? []).filter((id) => id !== item);
+  next.push(item);
+  return next.length > maxItems ? next.slice(next.length - maxItems) : next;
+}
+
+function isEnrolledStudentRecord(data: Record<string, unknown>): boolean {
+  if (data['enrolled'] === false) {
+    return false;
+  }
+  const status = data['status'];
+  if (
+    status === AccountStatus.DELETED ||
+    status === AccountStatus.SUSPENDED ||
+    status === 'WITHDRAWN' ||
+    status === 'INACTIVE'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isWithinActivityWindow(timestampIso: string, now: Date): boolean {
+  const ts = Date.parse(timestampIso);
+  if (!Number.isFinite(ts)) {
+    return false;
+  }
+  const nowMs = now.getTime();
+  return (
+    ts >= nowMs - ACTIVE_STUDENT_WINDOW_MS &&
+    ts <= nowMs + FUTURE_ACTIVITY_SKEW_MS
+  );
+}
+
 /**
  * Consumes `growthEvents` and `submission.completed` jobs to incrementally update:
- * - `users/{uid}/skillSnapshots/{skillId}`
+ * - `users/{uid}/skillSnapshots/{skillId}` (with bounded 50-item recent history arrays
+ *   and permanent `skillProblemHistory` deduplication markers)
  * - `tenants/{tenantId}/studentSnapshots/{uid}`
- * - `tenants/{tenantId}/analyticsSnapshots/overview`
+ * - `tenants/{tenantId}/analyticsSnapshots/overview` (authoritative enrollment counts
+ *   from `tenants/{tenantId}/students` + distinct 30-day rolling active window)
  * - `platformAnalytics/overview`
+ *
+ * Global Aggregation Bottleneck & Follow-Up (Pilot Acceptable):
+ * - Every processed event currently participates in a Firestore transaction updating the
+ *   single global `platformAnalytics/overview` document alongside
+ *   `analyticsProcessedEvents/{dedupId}` idempotency markers.
+ * - For initial pilot scale this is safe and guarantees duplicate BullMQ deliveries
+ *   cannot double-increment global KPIs. However, a single Firestore document sustains
+ *   ~1–5 contended writes/sec globally across all tenants.
+ * - Follow-up task before multi-tenant scale-out: move `platformAnalytics/overview`
+ *   updates off the critical per-submission transaction into distributed sharded
+ *   counters (`platformAnalytics/shards/{0..N}`) plus a scheduled rollup worker reading
+ *   all tenant `analyticsSnapshots/overview` documents every 1–5 minutes.
  */
 export async function processGrowthOrSubmissionEvent(
   rawPayload: unknown,
@@ -375,29 +455,50 @@ export async function processGrowthOrSubmissionEvent(
     .collection('platformAnalytics')
     .doc('overview');
 
-  // O(1) point reads before transaction to resolve optional problem/student metadata
-  const [problemSnap, studentDocSnap, membershipSnap, userSnap] =
+  // Pre-transaction reads: optional problem metadata + authoritative tenant enrollment roster
+  const [problemSnap, enrolledRosterSnap, membershipSnap, userSnap] =
     await Promise.all([
       payload.skillIds && payload.difficulty
         ? Promise.resolve(null)
         : deps.db.collection('problems').doc(payload.problemId).get(),
-      payload.departmentId && payload.batchId
-        ? Promise.resolve(null)
-        : tenantRef.collection('students').doc(payload.userId).get(),
+      tenantRef.collection('students').get(),
       payload.departmentId && payload.batchId
         ? Promise.resolve(null)
         : tenantRef.collection('memberships').doc(payload.userId).get(),
       userRef.get(),
     ]);
 
+  const enrolledStudentIds = new Set<string>();
+  let studentDocData: Record<string, unknown> = {};
+  for (const doc of enrolledRosterSnap.docs) {
+    const data = doc.data() as Record<string, unknown>;
+    if (!isEnrolledStudentRecord(data)) {
+      continue;
+    }
+    const canonicalStudentId =
+      typeof data['userId'] === 'string' && data['userId'].trim().length > 0
+        ? data['userId']
+        : doc.id;
+    enrolledStudentIds.add(canonicalStudentId);
+    if (doc.id === payload.userId || canonicalStudentId === payload.userId) {
+      studentDocData = data;
+    }
+  }
+  const isEnrolledActor = enrolledStudentIds.has(payload.userId);
+  const authoritativeTotalStudents = enrolledStudentIds.size;
+
   const problemData = (problemSnap?.data() ?? {}) as Record<string, unknown>;
   const resolvedDifficulty =
     payload.difficulty ?? asDifficultyLevel(problemData['difficulty']);
 
   const problemSkillsRaw = Array.isArray(problemData['skills'])
-    ? problemData['skills'].filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    ? problemData['skills'].filter(
+        (s): s is string => typeof s === 'string' && s.trim().length > 0,
+      )
     : Array.isArray(problemData['tags'])
-      ? problemData['tags'].filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      ? problemData['tags'].filter(
+          (s): s is string => typeof s === 'string' && s.trim().length > 0,
+        )
       : [];
   const targetSkillIds = Array.from(
     new Set(
@@ -409,8 +510,23 @@ export async function processGrowthOrSubmissionEvent(
     ),
   );
 
-  const studentDocData = (studentDocSnap?.data() ?? {}) as Record<string, unknown>;
-  const membershipData = (membershipSnap?.data() ?? {}) as Record<string, unknown>;
+  const skillProblemRefs = targetSkillIds.map((skillId) => {
+    const hash = createHash('sha256')
+      .update(`${skillId}:${payload.problemId}`)
+      .digest('hex');
+    return userRef.collection('skillProblemHistory').doc(hash);
+  });
+  const studentProblemHash = createHash('sha256')
+    .update(payload.problemId)
+    .digest('hex');
+  const studentProblemRef = studentSnapshotRef
+    .collection('problemHistory')
+    .doc(studentProblemHash);
+
+  const membershipData = (membershipSnap?.data() ?? {}) as Record<
+    string,
+    unknown
+  >;
   const userData = (userSnap.data() ?? {}) as Record<string, unknown>;
 
   const resolvedDepartmentId =
@@ -445,23 +561,31 @@ export async function processGrowthOrSubmissionEvent(
   const minSampleSize = deps.minCpiSampleSize ?? DEFAULT_CPI_MIN_SAMPLE_SIZE;
 
   return deps.db.runTransaction<AnalyticsEventProcessResult>(async (tx) => {
+    const readDocs = await Promise.all([
+      tx.get(tenantRef),
+      tx.get(dedupRef),
+      tx.get(studentSnapshotRef),
+      tx.get(tenantOverviewRef),
+      tx.get(platformOverviewRef),
+      tx.get(studentProblemRef),
+      ...targetSkillIds.map((skillId) =>
+        tx.get(userRef.collection('skillSnapshots').doc(skillId)),
+      ),
+      ...skillProblemRefs.map((ref) => tx.get(ref)),
+    ]);
+
     const [
       tenantSnap,
       dedupSnap,
       prevStudentSnapDoc,
       prevTenantOverviewDoc,
       prevPlatformOverviewDoc,
-      ...skillSnapDocs
-    ] = await Promise.all([
-      tx.get(tenantRef),
-      tx.get(dedupRef),
-      tx.get(studentSnapshotRef),
-      tx.get(tenantOverviewRef),
-      tx.get(platformOverviewRef),
-      ...targetSkillIds.map((skillId) =>
-        tx.get(userRef.collection('skillSnapshots').doc(skillId)),
-      ),
-    ]);
+      prevStudentProblemDoc,
+      ...restDocs
+    ] = readDocs;
+
+    const skillSnapDocs = restDocs.slice(0, targetSkillIds.length);
+    const skillProblemDocs = restDocs.slice(targetSkillIds.length);
 
     if (!tenantSnap.exists) {
       throw new Error(`Tenant "${payload.tenantId}" does not exist`);
@@ -524,7 +648,11 @@ export async function processGrowthOrSubmissionEvent(
         : clamp(payload.score));
 
     const updatedSkillDocs: UserSkillSnapshot[] = [];
-    let newlySolvedForStudentDifficulty = false;
+    const skillProblemUpdates: Array<{
+      ref: admin.firestore.DocumentReference;
+      data: Record<string, unknown>;
+    }> = [];
+    let solvedAcrossLegacySkills = false;
     let maxRecentFailureCount = 0;
 
     for (let i = 0; i < targetSkillIds.length; i += 1) {
@@ -533,21 +661,41 @@ export async function processGrowthOrSubmissionEvent(
       const prevSkill: Partial<UserSkillSnapshot> = prevSkillSnap?.exists
         ? (prevSkillSnap.data() as Partial<UserSkillSnapshot>)
         : {};
+      const prevProblemMarker = skillProblemDocs[i]?.exists
+        ? (skillProblemDocs[i]?.data() as Record<string, unknown>)
+        : undefined;
 
-      const solvedSet = new Set<string>(prevSkill.solvedProblemIds ?? []);
-      const attemptedSet = new Set<string>(prevSkill.attemptedProblemIds ?? []);
-      const wasAlreadySolved = solvedSet.has(payload.problemId);
-      const wasAlreadyAttempted = attemptedSet.has(payload.problemId);
+      const wasInLegacySolved = (prevSkill.solvedProblemIds ?? []).includes(
+        payload.problemId,
+      );
+      if (wasInLegacySolved) {
+        solvedAcrossLegacySkills = true;
+      }
 
-      attemptedSet.add(payload.problemId);
+      const wasAlreadySolved =
+        prevProblemMarker?.['solved'] === true || wasInLegacySolved;
+      const wasAlreadyAttempted =
+        prevProblemMarker?.['attempted'] === true ||
+        (prevSkill.attemptedProblemIds ?? []).includes(payload.problemId);
+
+      const boundedAttemptedIds = appendBoundedUnique(
+        prevSkill.attemptedProblemIds,
+        payload.problemId,
+        MAX_RECENT_PROBLEM_HISTORY,
+      );
+      const boundedSolvedIds = isAccepted
+        ? appendBoundedUnique(
+            prevSkill.solvedProblemIds,
+            payload.problemId,
+            MAX_RECENT_PROBLEM_HISTORY,
+          )
+        : (prevSkill.solvedProblemIds ?? []).slice(-MAX_RECENT_PROBLEM_HISTORY);
 
       let distinctEasy = prevSkill.distinctEasySolved ?? 0;
       let distinctMedium = prevSkill.distinctMediumSolved ?? 0;
       let distinctHard = prevSkill.distinctHardSolved ?? 0;
 
       if (isAccepted && !wasAlreadySolved) {
-        solvedSet.add(payload.problemId);
-        newlySolvedForStudentDifficulty = true;
         if (resolvedDifficulty === DifficultyLevel.EASY) {
           distinctEasy += 1;
         } else if (resolvedDifficulty === DifficultyLevel.MEDIUM) {
@@ -585,7 +733,7 @@ export async function processGrowthOrSubmissionEvent(
       });
 
       const evidenceCount = Math.max(
-        attemptedSet.size,
+        boundedAttemptedIds.length,
         (prevSkill.evidenceCount ?? 0) + (wasAlreadyAttempted ? 0 : 1),
       );
       const confidence = computeConfidenceLabel(evidenceCount);
@@ -607,8 +755,8 @@ export async function processGrowthOrSubmissionEvent(
         distinctEasySolved: distinctEasy,
         distinctMediumSolved: distinctMedium,
         distinctHardSolved: distinctHard,
-        solvedProblemIds: Array.from(solvedSet),
-        attemptedProblemIds: Array.from(attemptedSet),
+        solvedProblemIds: boundedSolvedIds,
+        attemptedProblemIds: boundedAttemptedIds,
         recentVerdicts,
         recentFailureCount,
         consecutiveSuccessCount,
@@ -618,10 +766,28 @@ export async function processGrowthOrSubmissionEvent(
       };
 
       updatedSkillDocs.push(nextSkillSnapshot);
+      skillProblemUpdates.push({
+        ref: skillProblemRefs[i] as admin.firestore.DocumentReference,
+        data: {
+          userId: payload.userId,
+          skillId,
+          problemId: payload.problemId,
+          difficulty: resolvedDifficulty,
+          attempted: true,
+          solved: wasAlreadySolved || isAccepted,
+          updatedAt: payload.completedAt,
+        },
+      });
       skillMasteryMap[skillId] = masteryScore;
     }
 
-    if (newlySolvedForStudentDifficulty) {
+    const prevStudentSolvedData = prevStudentProblemDoc.exists
+      ? (prevStudentProblemDoc.data() as Record<string, unknown>)
+      : undefined;
+    const studentAlreadySolvedProblem =
+      prevStudentSolvedData?.['solved'] === true || solvedAcrossLegacySkills;
+
+    if (isAccepted && !studentAlreadySolvedProblem) {
       solvedByDifficulty[resolvedDifficulty] += 1;
     }
 
@@ -696,7 +862,7 @@ export async function processGrowthOrSubmissionEvent(
       updatedAt: payload.completedAt,
     };
 
-    // Incremental update of tenant analytics overview (no full collection scans)
+    // Incremental update of tenant analytics overview (authoritative enrollment + rolling 30d active window)
     const prevOverview = prevTenantOverviewDoc.exists
       ? (prevTenantOverviewDoc.data() as Partial<TenantAnalyticsOverviewSnapshot> & {
           _sums?: {
@@ -706,17 +872,36 @@ export async function processGrowthOrSubmissionEvent(
             contestSum: number;
             assessmentSum: number;
             consistencySum: number;
+            trackedStudentCount?: number;
           };
+          _activeStudentLastSeenAt?: Record<string, string>;
         })
       : {};
 
-    const isNewActiveStudent = !prevStudent;
-    const totalStudents = Math.max(
-      (prevOverview.totalStudents ?? 0) + (isNewActiveStudent ? 1 : 0),
-      1,
-    );
-    const activeStudents =
-      (prevOverview.activeStudents ?? 0) + (isNewActiveStudent ? 1 : 0);
+    const totalStudents = authoritativeTotalStudents;
+    const nextActiveMap: Record<string, string> = {};
+    for (const [uid, lastSeenIso] of Object.entries(
+      prevOverview._activeStudentLastSeenAt ?? {},
+    )) {
+      if (
+        enrolledStudentIds.has(uid) &&
+        typeof lastSeenIso === 'string' &&
+        isWithinActivityWindow(lastSeenIso, now)
+      ) {
+        nextActiveMap[uid] = lastSeenIso;
+      }
+    }
+
+    if (isEnrolledActor && isWithinActivityWindow(payload.completedAt, now)) {
+      const prevTs = nextActiveMap[payload.userId];
+      const prevMs = prevTs ? Date.parse(prevTs) : Number.NEGATIVE_INFINITY;
+      const curMs = Date.parse(payload.completedAt);
+      if (!Number.isFinite(prevMs) || curMs >= prevMs) {
+        nextActiveMap[payload.userId] = payload.completedAt;
+      }
+    }
+
+    const activeStudents = Object.keys(nextActiveMap).length;
 
     const prevSkillMap = prevStudent?.skillMasteryMap ?? {};
     const prevSkillValues = Object.values(prevSkillMap);
@@ -737,56 +922,66 @@ export async function processGrowthOrSubmissionEvent(
       contestSum: 0,
       assessmentSum: 0,
       consistencySum: 0,
+      trackedStudentCount: 0,
     };
 
-    const nextSums = {
-      avgSkillSum: round2(
-        Math.max(
-          0,
-          prevSums.avgSkillSum -
-            (prevStudent ? prevStudentAvgSkill : 0) +
-            nextStudentAvgSkill,
-        ),
-      ),
-      growthSum: round2(
-        Math.max(
-          0,
-          prevSums.growthSum -
-            (prevStudent?.growthScore ?? 0) +
-            growthBreakdown.overallScore,
-        ),
-      ),
-      courseCompletionSum: round2(
-        Math.max(
-          0,
-          prevSums.courseCompletionSum -
-            (prevStudent?.courseCompletionRate ?? 0) +
-            courseCompletionRate,
-        ),
-      ),
-      contestSum: round2(
-        Math.max(
-          0,
-          prevSums.contestSum - (prevStudent?.contestScore ?? 0) + contestScore,
-        ),
-      ),
-      assessmentSum: round2(
-        Math.max(
-          0,
-          prevSums.assessmentSum -
-            (prevStudent?.assessmentScore ?? 0) +
-            assessmentScore,
-        ),
-      ),
-      consistencySum: round2(
-        Math.max(
-          0,
-          prevSums.consistencySum -
-            (prevStudent?.growthBreakdown?.components.consistency ?? 0) +
-            growthBreakdown.components.consistency,
-        ),
-      ),
-    };
+    const nextSums = isEnrolledActor
+      ? {
+          avgSkillSum: round2(
+            Math.max(
+              0,
+              prevSums.avgSkillSum -
+                (prevStudent ? prevStudentAvgSkill : 0) +
+                nextStudentAvgSkill,
+            ),
+          ),
+          growthSum: round2(
+            Math.max(
+              0,
+              prevSums.growthSum -
+                (prevStudent?.growthScore ?? 0) +
+                growthBreakdown.overallScore,
+            ),
+          ),
+          courseCompletionSum: round2(
+            Math.max(
+              0,
+              prevSums.courseCompletionSum -
+                (prevStudent?.courseCompletionRate ?? 0) +
+                courseCompletionRate,
+            ),
+          ),
+          contestSum: round2(
+            Math.max(
+              0,
+              prevSums.contestSum -
+                (prevStudent?.contestScore ?? 0) +
+                contestScore,
+            ),
+          ),
+          assessmentSum: round2(
+            Math.max(
+              0,
+              prevSums.assessmentSum -
+                (prevStudent?.assessmentScore ?? 0) +
+                assessmentScore,
+            ),
+          ),
+          consistencySum: round2(
+            Math.max(
+              0,
+              prevSums.consistencySum -
+                (prevStudent?.growthBreakdown?.components.consistency ?? 0) +
+                growthBreakdown.components.consistency,
+            ),
+          ),
+          trackedStudentCount:
+            (prevSums.trackedStudentCount ?? 0) + (!prevStudent ? 1 : 0),
+        }
+      : {
+          ...prevSums,
+          trackedStudentCount: prevSums.trackedStudentCount ?? 0,
+        };
 
     const departmentHeatmaps: Record<string, Record<string, HeatmapCell>> =
       structuredClone(prevOverview.departmentHeatmaps ?? {});
@@ -797,45 +992,52 @@ export async function processGrowthOrSubmissionEvent(
       HeatmapCell & { lowMasteryCount: number }
     > = structuredClone(prevOverview.skillSummaryMap ?? {});
 
-    for (const skillDoc of updatedSkillDocs) {
-      const prevM = prevStudent?.skillMasteryMap?.[skillDoc.skillId];
-      const nextM = skillDoc.masteryScore;
+    if (isEnrolledActor) {
+      for (const skillDoc of updatedSkillDocs) {
+        const prevM = prevStudent?.skillMasteryMap?.[skillDoc.skillId];
+        const nextM = skillDoc.masteryScore;
 
-      updateHeatmapDelta(
-        departmentHeatmaps,
-        resolvedDepartmentId,
-        skillDoc.skillId,
-        prevM,
-        nextM,
-      );
-      updateHeatmapDelta(
-        batchHeatmaps,
-        resolvedBatchId,
-        skillDoc.skillId,
-        prevM,
-        nextM,
-      );
+        updateHeatmapDelta(
+          departmentHeatmaps,
+          resolvedDepartmentId,
+          skillDoc.skillId,
+          prevM,
+          nextM,
+        );
+        updateHeatmapDelta(
+          batchHeatmaps,
+          resolvedBatchId,
+          skillDoc.skillId,
+          prevM,
+          nextM,
+        );
 
-      const curSummary = skillSummaryMap[skillDoc.skillId] ?? {
-        avgMastery: 0,
-        learnerCount: 0,
-        masterySum: 0,
-        lowMasteryCount: 0,
-      };
-      const nextLearnerCount =
-        prevM !== undefined ? curSummary.learnerCount : curSummary.learnerCount + 1;
-      const nextMasterySum = round2(
-        Math.max(0, curSummary.masterySum - (prevM ?? 0) + nextM),
-      );
-      const wasLow = prevM !== undefined && prevM < 50 ? 1 : 0;
-      const isLow = nextM < 50 ? 1 : 0;
-      skillSummaryMap[skillDoc.skillId] = {
-        learnerCount: nextLearnerCount,
-        masterySum: nextMasterySum,
-        avgMastery:
-          nextLearnerCount > 0 ? round2(nextMasterySum / nextLearnerCount) : 0,
-        lowMasteryCount: Math.max(0, curSummary.lowMasteryCount - wasLow + isLow),
-      };
+        const curSummary = skillSummaryMap[skillDoc.skillId] ?? {
+          avgMastery: 0,
+          learnerCount: 0,
+          masterySum: 0,
+          lowMasteryCount: 0,
+        };
+        const nextLearnerCount =
+          prevM !== undefined
+            ? curSummary.learnerCount
+            : curSummary.learnerCount + 1;
+        const nextMasterySum = round2(
+          Math.max(0, curSummary.masterySum - (prevM ?? 0) + nextM),
+        );
+        const wasLow = prevM !== undefined && prevM < 50 ? 1 : 0;
+        const isLow = nextM < 50 ? 1 : 0;
+        skillSummaryMap[skillDoc.skillId] = {
+          learnerCount: nextLearnerCount,
+          masterySum: nextMasterySum,
+          avgMastery:
+            nextLearnerCount > 0 ? round2(nextMasterySum / nextLearnerCount) : 0,
+          lowMasteryCount: Math.max(
+            0,
+            curSummary.lowMasteryCount - wasLow + isLow,
+          ),
+        };
+      }
     }
 
     const skillGapHeatmap: SkillGapEntry[] = Object.entries(skillSummaryMap)
@@ -856,7 +1058,8 @@ export async function processGrowthOrSubmissionEvent(
       completionRate: 0,
     };
     const completedAssignments =
-      prevAssign.completedCount + (payload.assignmentCompletedDelta ?? 0);
+      prevAssign.completedCount +
+      (isEnrolledActor ? (payload.assignmentCompletedDelta ?? 0) : 0);
     const totalAssigned = Math.max(
       prevAssign.totalAssignedCount,
       completedAssignments,
@@ -866,14 +1069,21 @@ export async function processGrowthOrSubmissionEvent(
         ? round2((completedAssignments / totalAssigned) * 100)
         : 0;
 
-    const cohortSize = Math.max(activeStudents, 1);
-    const avgSkill = nextSums.avgSkillSum / cohortSize;
-    const avgGrowth = nextSums.growthSum / cohortSize;
-    const avgCourseCompletion = nextSums.courseCompletionSum / cohortSize;
-    const avgContest = nextSums.contestSum / cohortSize;
-    const avgAssessment = nextSums.assessmentSum / cohortSize;
-    const avgConsistency = nextSums.consistencySum / cohortSize;
-    const participation = (activeStudents / Math.max(totalStudents, activeStudents)) * 100;
+    const cohortSize = Math.max(
+      nextSums.trackedStudentCount,
+      activeStudents,
+    );
+    const avgSkill = cohortSize > 0 ? nextSums.avgSkillSum / cohortSize : 0;
+    const avgGrowth = cohortSize > 0 ? nextSums.growthSum / cohortSize : 0;
+    const avgCourseCompletion =
+      cohortSize > 0 ? nextSums.courseCompletionSum / cohortSize : 0;
+    const avgContest = cohortSize > 0 ? nextSums.contestSum / cohortSize : 0;
+    const avgAssessment =
+      cohortSize > 0 ? nextSums.assessmentSum / cohortSize : 0;
+    const avgConsistency =
+      cohortSize > 0 ? nextSums.consistencySum / cohortSize : 0;
+    const participation =
+      totalStudents > 0 ? (activeStudents / totalStudents) * 100 : 0;
 
     const cpi = computeCollegePerformanceIndex({
       avgSkill,
@@ -887,9 +1097,11 @@ export async function processGrowthOrSubmissionEvent(
       minimumSampleSize: minSampleSize,
     });
 
-    const totalSubProcessed = (prevOverview.totalSubmissionsProcessed ?? 0) + 1;
+    const totalSubProcessed =
+      (prevOverview.totalSubmissionsProcessed ?? 0) + (isEnrolledActor ? 1 : 0);
     const acceptedSubProcessed =
-      (prevOverview.acceptedSubmissionsProcessed ?? 0) + (isAccepted ? 1 : 0);
+      (prevOverview.acceptedSubmissionsProcessed ?? 0) +
+      (isEnrolledActor && isAccepted ? 1 : 0);
     const tenantName =
       typeof tenantData['name'] === 'string' && tenantData['name'].trim()
         ? tenantData['name']
@@ -897,6 +1109,7 @@ export async function processGrowthOrSubmissionEvent(
 
     const nextTenantOverview: TenantAnalyticsOverviewSnapshot & {
       _sums: typeof nextSums;
+      _activeStudentLastSeenAt: Record<string, string>;
     } = {
       id: 'overview',
       tenantId: payload.tenantId,
@@ -918,9 +1131,13 @@ export async function processGrowthOrSubmissionEvent(
       collegePerformanceIndex: cpi,
       updatedAt: payload.completedAt,
       _sums: nextSums,
+      _activeStudentLastSeenAt: nextActiveMap,
     };
 
-    // Incremental update of materialized platform overview (single doc read)
+    // Incremental update of materialized platform overview (single doc read/write)
+    // NOTE (Step 5 — Single-Doc Bottleneck): Updates execute transactionally with
+    // `analyticsProcessedEvents/{dedupId}` so retries cannot double-increment counters.
+    // Before large multi-tenant scale-out, migrate to sharded counters + periodic rollup.
     const prevPlatform = prevPlatformOverviewDoc.exists
       ? (prevPlatformOverviewDoc.data() as Partial<PlatformAnalyticsOverviewSnapshot>)
       : {};
@@ -973,7 +1190,8 @@ export async function processGrowthOrSubmissionEvent(
         totalStudents: globalTotalStudents,
         activeStudents: globalActiveStudents,
         totalSubmissionsProcessed:
-          (prevPlatform.globalKpis?.totalSubmissionsProcessed ?? 0) + 1,
+          (prevPlatform.globalKpis?.totalSubmissionsProcessed ?? 0) +
+          (isEnrolledActor ? 1 : 0),
         avgGrowthScore: globalAvgGrowth,
         avgPassRate: globalAvgPassRate,
       },
@@ -999,6 +1217,31 @@ export async function processGrowthOrSubmissionEvent(
         { merge: true },
       );
     }
+
+    for (const problemUpdate of skillProblemUpdates) {
+      tx.set(
+        problemUpdate.ref,
+        {
+          ...problemUpdate.data,
+          updatedAtServer: serverTs,
+        },
+        { merge: true },
+      );
+    }
+
+    tx.set(
+      studentProblemRef,
+      {
+        userId: payload.userId,
+        tenantId: payload.tenantId,
+        problemId: payload.problemId,
+        difficulty: resolvedDifficulty,
+        solved: studentAlreadySolvedProblem || isAccepted,
+        updatedAt: payload.completedAt,
+        updatedAtServer: serverTs,
+      },
+      { merge: true },
+    );
 
     tx.set(
       studentSnapshotRef,

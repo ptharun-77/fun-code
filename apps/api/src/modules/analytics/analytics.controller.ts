@@ -109,8 +109,9 @@ export class AnalyticsController {
       'Get materialized College Admin cohort analytics, CPI, and skill-gap heatmap',
   })
   async getTenantOverview(
-    @Param('tenantId') tenantId: string,
+    @Req() request: AppRequest,
   ): Promise<TenantAnalyticsOverviewSnapshot> {
+    const { tenantId } = requireAnalyticsActor(request);
     return this.analyticsService.getTenantOverview(tenantId);
   }
 
@@ -140,12 +141,12 @@ export class AnalyticsController {
   })
   async exportTenantAnalytics(
     @Req() request: AppRequest,
-    @Param('tenantId') tenantId: string,
     @Query(new ZodValidationPipe(analyticsExportQuerySchema))
     _query: AnalyticsExportQueryInput,
     @Res({ passthrough: true }) response?: Response,
   ): Promise<string> {
-    const { actorId, actorRole, meta } = requireAnalyticsActor(request);
+    const { actorId, actorRole, tenantId, meta } =
+      requireAnalyticsActor(request);
     response?.setHeader(
       'Content-Disposition',
       `attachment; filename="tenant-${tenantId}-analytics.csv"`,
@@ -172,14 +173,11 @@ function requireAnalyticsActor(request: AppRequest): {
     });
   }
   const actorRole = request.tenantContext?.role ?? request.auth.globalRole;
-  const tenantId =
-    request.tenantContext?.tenantId ??
-    request.header('x-tenant-id')?.trim() ??
-    '';
-  if (!actorRole) {
+  const tenantId = request.tenantContext?.tenantId.trim() ?? '';
+  if (!actorRole || !tenantId) {
     throw new UnauthorizedException({
-      code: 'ROLE_REQUIRED',
-      message: 'Verified caller role is required',
+      code: 'TENANT_CONTEXT_REQUIRED',
+      message: 'Verified caller role and tenant context are required',
     });
   }
   return {

@@ -347,7 +347,7 @@ export class JudgeProcessor {
     });
 
     let growthEventEnqueued = false;
-    if (persisted.newlyFinalized) {
+    if (persisted.newlyFinalized && payload.mode === 'submit') {
       await this.deps.growthPublisher.enqueueGrowthEvent({
         submissionId: payload.submissionId,
         tenantId: payload.tenantId,
@@ -360,6 +360,8 @@ export class JudgeProcessor {
         totalCount,
         completedAt: persisted.completedAt,
         idempotencyKey: `growth-${payload.tenantId}-${payload.submissionId}`,
+        eventType: 'submission.completed',
+        language: payload.languageId,
       });
       growthEventEnqueued = true;
     }
