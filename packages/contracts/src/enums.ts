@@ -53,6 +53,30 @@ export enum ProgrammingLanguage {
   TYPESCRIPT = 'TYPESCRIPT',
   CPP = 'CPP',
   JAVA = 'JAVA',
+  SQL = 'SQL',
+}
+
+export enum ProblemCompletionStatus {
+  SOLVED = 'SOLVED',
+  ATTEMPTED = 'ATTEMPTED',
+  UNSOLVED = 'UNSOLVED',
+}
+
+export enum ProblemReviewAction {
+  APPROVE = 'APPROVE',
+  REJECT = 'REJECT',
+  REQUEST_CHANGES = 'REQUEST_CHANGES',
+}
+
+export enum AcademicEntityStatus {
+  ACTIVE = 'ACTIVE',
+  ARCHIVED = 'ARCHIVED',
+}
+
+export enum MentorAssignmentScope {
+  STUDENT = 'STUDENT',
+  SECTION = 'SECTION',
+  BATCH = 'BATCH',
 }
 
 export enum DifficultyLevel {

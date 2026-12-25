@@ -331,10 +331,18 @@ export class SubmissionsService {
     problemVersionId: string,
     languageId: string,
   ): Promise<{ timeLimitMs: number; memoryLimitMb: number }> {
-    const [problemSnap, versionSnap] = await Promise.all([
-      this.firestore.collection('problems').doc(problemId).get(),
-      this.firestore.collection('problemVersions').doc(problemVersionId).get(),
-    ]);
+    const problemRef = this.firestore.collection('problems').doc(problemId);
+    const problemSnap = await problemRef.get();
+    let versionSnap =
+      typeof (problemRef as { collection?: unknown }).collection === 'function'
+        ? await problemRef.collection('versions').doc(problemVersionId).get()
+        : null;
+    if (!versionSnap || !versionSnap.exists) {
+      versionSnap = await this.firestore
+        .collection('problemVersions')
+        .doc(problemVersionId)
+        .get();
+    }
 
     if (!problemSnap.exists) {
       throw new NotFoundException({

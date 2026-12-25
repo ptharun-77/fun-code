@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AccountStatus,
   BackgroundJobType,
+  DifficultyLevel,
   QueueName,
   Role,
   SubmissionStatus,
@@ -14,13 +15,32 @@ import type {
   ApiErrorEnvelope,
   BackgroundQueueJobPayloadMap,
   CertificatePdfJobPayload,
+  CollegePerformanceIndex,
+  CollegePerformanceIndexWeights,
   CursorPaginationResult,
   EmailNotificationJobPayload,
+  GrowthEventJobPayload,
+  GrowthScoreBreakdown,
+  GrowthScoreComponentScores,
+  GrowthScoreConfig,
+  HeatmapCell,
   LanguageRuntimeConfig,
+  MentorOverviewResponse,
+  MentorStudentOverviewItem,
+  PlatformAnalyticsOverviewSnapshot,
+  PlatformTopCollegeEntry,
   RosterImportJobPayload,
+  SkillConfidenceLabel,
+  SkillGapEntry,
+  SkillNode,
+  SkillRecommendation,
   StandardEventEnvelope,
+  Student360Snapshot,
+  StudentHealthState,
+  TenantAnalyticsOverviewSnapshot,
   TestSuite,
   UsageMeteringJobPayload,
+  UserSkillSnapshot,
 } from './index.js';
 
 describe('contracts enums and types', () => {
@@ -171,5 +191,229 @@ describe('contracts enums and types', () => {
     expect(event.schemaVersion).toBe(1);
     expect(runtime.enabled).toBe(true);
     expect(suite.serverOnly).toBe(true);
+  });
+
+  it('exports all Stage 3 intelligence & analytics contracts cleanly', () => {
+    const confidence: SkillConfidenceLabel = 'HIGH';
+    const health: StudentHealthState = 'HEALTHY';
+    const weights: CollegePerformanceIndexWeights = {
+      avgSkill: 0.3,
+      growth: 0.2,
+      courseCompletion: 0.15,
+      contest: 0.1,
+      assessment: 0.1,
+      participation: 0.1,
+      consistency: 0.05,
+    };
+    const components: GrowthScoreComponentScores = {
+      problemSolving: 80,
+      skillMastery: 75,
+      difficultyProgression: 60,
+      consistency: 70,
+      contest: 50,
+      assessment: 85,
+      codeQuality: 90,
+    };
+    const config: GrowthScoreConfig = {
+      version: '1.0.0',
+      weights: {
+        problemSolving: 0.25,
+        skillMastery: 0.2,
+        difficultyProgression: 0.15,
+        consistency: 0.15,
+        contest: 0.1,
+        assessment: 0.1,
+        codeQuality: 0.05,
+      },
+      easyOnlyMasteryCap: 55,
+      mediumUnlockedMasteryCap: 80,
+      confidenceThresholds: { mediumMin: 3, highMin: 8 },
+    };
+    const breakdown: GrowthScoreBreakdown = {
+      version: config.version,
+      overallScore: 73.5,
+      confidence,
+      evidenceCount: 10,
+      components,
+      weights: config.weights,
+    };
+    const growthPayload: GrowthEventJobPayload = {
+      submissionId: 'sub-1',
+      tenantId: 't1',
+      userId: 'u1',
+      problemId: 'p1',
+      problemVersionId: 'v1',
+      verdict: Verdict.ACCEPTED,
+      score: 100,
+      passedCount: 2,
+      totalCount: 2,
+      completedAt: '2026-12-21T00:00:00.000Z',
+      idempotencyKey: 'idem-g-1',
+      eventType: 'submission.completed',
+    };
+    const cpi: CollegePerformanceIndex = {
+      version: '1.0.0',
+      normalizedScore: 78,
+      eligible: true,
+      minimumSampleSize: 5,
+      actualSampleSize: 12,
+      components: {
+        avgSkill: 70,
+        growth: 75,
+        courseCompletion: 80,
+        contest: 65,
+        assessment: 82,
+        participation: 90,
+        consistency: 72,
+      },
+      weights,
+    };
+    const cell: HeatmapCell = { avgMastery: 72, learnerCount: 5, masterySum: 360 };
+    const gap: SkillGapEntry = {
+      skillId: 'dynamic-programming',
+      avgMastery: 30,
+      gapScore: 70,
+      learnerCount: 5,
+      lowMasteryCount: 4,
+    };
+    const topCollege: PlatformTopCollegeEntry = {
+      tenantId: 't1',
+      tenantName: 'MIT',
+      cpiScore: 78,
+      activeStudents: 12,
+      totalStudents: 15,
+      avgGrowthScore: 75,
+      passRate: 88,
+    };
+    const node: SkillNode = {
+      id: 'arrays-hashing',
+      slug: 'arrays-hashing',
+      name: 'Arrays & Hashing',
+      category: 'DSA',
+      parentId: 'dsa',
+      prerequisiteIds: ['languages'],
+      description: 'Array problems',
+      difficultyBaseline: DifficultyLevel.EASY,
+      order: 21,
+    };
+    const skillSnap: UserSkillSnapshot = {
+      id: 'arrays-hashing',
+      userId: 'u1',
+      tenantId: 't1',
+      skillId: 'arrays-hashing',
+      masteryScore: 52,
+      confidence,
+      evidenceCount: 9,
+      solvedCount: 9,
+      attemptCount: 9,
+      distinctEasySolved: 9,
+      distinctMediumSolved: 0,
+      distinctHardSolved: 0,
+      solvedProblemIds: ['p1'],
+      attemptedProblemIds: ['p1'],
+      recentVerdicts: { [Verdict.ACCEPTED]: 9 },
+      recentFailureCount: 0,
+      consecutiveSuccessCount: 9,
+      averageCodeQuality: 95,
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    };
+    const rec: SkillRecommendation = {
+      id: 'rec-1',
+      skillId: 'arrays-hashing',
+      skillName: 'Arrays & Hashing',
+      ruleType: 'DIFFICULTY_STEP_UP',
+      priority: 80,
+      title: 'Step up',
+      reason: 'Consistent success',
+      suggestedDifficulty: DifficultyLevel.MEDIUM,
+      recommendedSkillId: 'arrays-hashing',
+      actionLabel: 'Attempt MEDIUM',
+      status: 'ACTIVE',
+    };
+    const stu360: Student360Snapshot = {
+      id: 'u1',
+      tenantId: 't1',
+      userId: 'u1',
+      growthScore: 73.5,
+      growthBreakdown: breakdown,
+      confidence,
+      evidenceCount: 10,
+      healthState: health,
+      healthReasons: ['Steady streak'],
+      skillMasteryMap: { 'arrays-hashing': 52 },
+      solvedByDifficulty: { EASY: 9, MEDIUM: 0, HARD: 0 },
+      totalSubmissions: 10,
+      acceptedSubmissions: 9,
+      streakDays: 5,
+      contestScore: 50,
+      assessmentScore: 85,
+      courseCompletionRate: 70,
+      recentVerdicts: { [Verdict.ACCEPTED]: 9 },
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    };
+    const mentorItem: MentorStudentOverviewItem = {
+      studentId: 'u1',
+      growthScore: 73.5,
+      confidence,
+      evidenceCount: 10,
+      healthState: health,
+      reasons: ['Steady streak'],
+    };
+    const mentorResp: MentorOverviewResponse = {
+      tenantId: 't1',
+      mentorUid: 'm1',
+      totalAssignedStudents: 1,
+      summaryCounts: { HEALTHY: 1, ATTENTION: 0, CRITICAL: 0 },
+      students: [mentorItem],
+    };
+    const tenantOverview: TenantAnalyticsOverviewSnapshot = {
+      id: 'overview',
+      tenantId: 't1',
+      totalStudents: 15,
+      activeStudents: 12,
+      totalSubmissionsProcessed: 100,
+      acceptedSubmissionsProcessed: 88,
+      departmentHeatmaps: { cse: { 'arrays-hashing': cell } },
+      batchHeatmaps: { b1: { 'arrays-hashing': cell } },
+      skillSummaryMap: { 'arrays-hashing': { ...cell, lowMasteryCount: 1 } },
+      skillGapHeatmap: [gap],
+      weakSkills: [gap],
+      assignmentCompletion: {
+        completedCount: 10,
+        totalAssignedCount: 12,
+        completionRate: 83.33,
+      },
+      collegePerformanceIndex: cpi,
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    };
+    const platformOverview: PlatformAnalyticsOverviewSnapshot = {
+      id: 'overview',
+      globalKpis: {
+        totalTenants: 1,
+        activeTenants: 1,
+        totalStudents: 15,
+        activeStudents: 12,
+        totalSubmissionsProcessed: 100,
+        avgGrowthScore: 75,
+        avgPassRate: 88,
+      },
+      topColleges: [topCollege],
+      tenantSummaries: { t1: topCollege },
+      systemHealth: {
+        status: 'HEALTHY',
+        analyticsPipelineStatus: 'ACTIVE',
+        totalEventsProcessed: 100,
+      },
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    };
+
+    expect(growthPayload.eventType).toBe('submission.completed');
+    expect(node.id).toBe('arrays-hashing');
+    expect(skillSnap.masteryScore).toBe(52);
+    expect(rec.status).toBe('ACTIVE');
+    expect(stu360.healthState).toBe('HEALTHY');
+    expect(mentorResp.totalAssignedStudents).toBe(1);
+    expect(tenantOverview.collegePerformanceIndex.normalizedScore).toBe(78);
+    expect(platformOverview.topColleges).toHaveLength(1);
   });
 });

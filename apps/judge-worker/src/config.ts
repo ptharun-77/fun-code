@@ -11,6 +11,7 @@ export interface JudgeWorkerConfig {
   maxOutputBytes: number;
   firebaseProjectId: string;
   mockSandbox: boolean;
+  outboxRelayIntervalMs: number;
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
@@ -50,5 +51,12 @@ export function getJudgeWorkerConfig(): JudgeWorkerConfig {
     maxOutputBytes: 64 * 1024,
     firebaseProjectId: process.env['FIREBASE_PROJECT_ID'] ?? '',
     mockSandbox,
+    outboxRelayIntervalMs:
+      process.env['JUDGE_OUTBOX_RELAY_INTERVAL_MS'] === '0'
+        ? 0
+        : parsePositiveInt(
+            process.env['JUDGE_OUTBOX_RELAY_INTERVAL_MS'],
+            30_000,
+          ),
   };
 }
