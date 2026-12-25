@@ -25,8 +25,9 @@ function createMockFirestore(): {
         const id = `mock-doc-${counter}`;
         return {
           id,
-          set: vi.fn(async (data: Record<string, unknown>) => {
+          set: vi.fn((data: Record<string, unknown>) => {
             writtenDocs.push({ ...data, id });
+            return Promise.resolve();
           }),
         };
       },
@@ -127,9 +128,7 @@ describe('AiPolicyService', () => {
 
     const sanitizedPrompt = policy.buildSanitizedUserPrompt({
       userMessage: 'Help me start',
-      context: leakyContext as unknown as Parameters<
-        AiPolicyService['buildSanitizedUserPrompt']
-      >[0]['context'],
+      context: leakyContext,
     });
 
     expect(sanitizedPrompt).toContain('Two Sum');

@@ -8,26 +8,30 @@ import { CertificatesService } from './certificates.service';
 describe('CertificatesService', () => {
   it('generates UUIDv4 certificate, writes PENDING, and enqueues BullMQ job', async () => {
     const docs = new Map<string, Record<string, unknown>>();
-    const addJob = vi.fn(async () => ({ id: 'job-1' }));
+    const addJob = vi.fn(() => Promise.resolve({ id: 'job-1' }));
 
     const firestore = {
       collection: () => ({
         doc: (id: string) => ({
           id,
-          set: vi.fn(async (data: Record<string, unknown>) => {
+          set: vi.fn((data: Record<string, unknown>) => {
             docs.set(id, { ...(docs.get(id) ?? {}), ...data });
+            return Promise.resolve();
           }),
-          get: vi.fn(async () => ({
-            exists: docs.has(id),
-            id,
-            data: () => docs.get(id),
-          })),
+          get: vi.fn(() =>
+            Promise.resolve({
+              exists: docs.has(id),
+              id,
+              data: () => docs.get(id),
+            }),
+          ),
         }),
       }),
       serverTimestamp: () => 'TS',
     } as unknown as FirestoreService;
 
-    const audit = { record: vi.fn(async () => ({})) } as unknown as AuditLogService;
+    const recordAudit = vi.fn(() => Promise.resolve({}));
+    const audit = { record: recordAudit } as unknown as AuditLogService;
     const queue = {
       certificatesPdfQueue: { add: addJob },
     } as unknown as QueueService;
@@ -57,6 +61,7 @@ describe('CertificatesService', () => {
     expect('score' in verified).toBe(false);
 
     // Admin revoke logs immutable audit entry and flips public status to REVOKED
+    const adminRole: Role = 'COLLEGE_ADMIN' as unknown as Role;
     const revoked = await service.revokeCertificate(
       'tenant-1',
       {
@@ -65,12 +70,12 @@ describe('CertificatesService', () => {
         displayName: 'Admin',
         accountStatus: 'ACTIVE' as never,
       },
-      'COLLEGE_ADMIN' as Role,
+      adminRole,
       cert.certificateId,
       { reason: 'Issued in error during test' },
     );
     expect(revoked.status).toBe('REVOKED');
-    expect(audit.record).toHaveBeenCalledWith(
+    expect(recordAudit).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'CERTIFICATE_REVOKED',
         targetId: cert.certificateId,

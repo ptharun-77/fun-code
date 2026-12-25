@@ -22,7 +22,7 @@ function createMemoryStorage(): Storage {
       store.delete(key);
     },
     setItem(key: string, value: string) {
-      store.set(key, String(value));
+      store.set(key, value);
     },
   };
 }
@@ -76,7 +76,7 @@ describe('LearningPage', () => {
     render(<LearningPage assessmentId="test-a1" />);
     expect(screen.getByText(/Active Timed Assessment/i)).toBeTruthy();
     expect(
-      (screen.getByPlaceholderText(/Write your solution here/i) as HTMLTextAreaElement).value,
+      screen.getByPlaceholderText<HTMLTextAreaElement>(/Write your solution here/i).value,
     ).toBe('return [0, 1];');
   });
 });

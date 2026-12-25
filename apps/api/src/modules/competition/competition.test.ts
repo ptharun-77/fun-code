@@ -12,30 +12,33 @@ describe('CompetitionService leaderboards', () => {
     const emitted: Array<{ event: string; payload: unknown }> = [];
 
     const mockRedis = {
-      zadd: vi.fn(async (_k: string, score: number, member: string) => {
+      zadd: vi.fn((_k: string, score: number, member: string) => {
         sorted.set(member, score);
         const ordered = Array.from(sorted.entries()).sort((a, b) => b[1] - a[1]);
         const idx = ordered.findIndex(([id]) => id === member);
-        return { available: true, rank: idx + 1 };
+        return Promise.resolve({ available: true, rank: idx + 1 });
       }),
-      zrevrangeWithScores: vi.fn(async () => {
+      zrevrangeWithScores: vi.fn(() => {
         const ordered = Array.from(sorted.entries())
           .sort((a, b) => b[1] - a[1])
           .map(([userId, score], i) => ({ userId, score, rank: i + 1 }));
-        return { available: true, entries: ordered };
+        return Promise.resolve({ available: true, entries: ordered });
       }),
     } as unknown as LeaderboardRedisStore;
 
     const mockFirestore = {
       collection: () => ({
         doc: (id: string) => ({
-          set: vi.fn(async (data: { entries?: Record<string, Record<string, unknown>> }) => {
+          set: vi.fn((data: { entries?: Record<string, Record<string, unknown>> }) => {
             snapshotEntries[id] = { ...(snapshotEntries[id] ?? {}), ...(data.entries ?? {}) };
+            return Promise.resolve();
           }),
-          get: vi.fn(async () => ({
-            exists: Boolean(snapshotEntries[id]),
-            data: () => ({ version: 3, entries: snapshotEntries[id] ?? {} }),
-          })),
+          get: vi.fn(() =>
+            Promise.resolve({
+              exists: Boolean(snapshotEntries[id]),
+              data: () => ({ version: 3, entries: snapshotEntries[id] ?? {} }),
+            }),
+          ),
         }),
       }),
       serverTimestamp: () => 'TS',
@@ -90,8 +93,8 @@ describe('CompetitionService leaderboards', () => {
 
   it('blocks global leaderboard when disabled by tenant admin', async () => {
     const service = new CompetitionService(
-      {} as FirestoreService,
-      {} as LeaderboardRedisStore,
+      undefined as unknown as FirestoreService,
+      undefined as unknown as LeaderboardRedisStore,
     );
     await expect(
       service.getLeaderboard('t1', 'global', { globalDisabledByTenant: true }),

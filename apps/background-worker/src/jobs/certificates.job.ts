@@ -61,8 +61,12 @@ export async function renderStyledCertificatePdf(
     const chunks: Buffer[] = [];
 
     doc.on('data', (chunk: Buffer) => chunks.push(chunk));
-    doc.on('end', () => resolve(Buffer.concat(chunks)));
-    doc.on('error', (error: Error) => reject(error));
+    doc.on('end', () => {
+      resolve(Buffer.concat(chunks));
+    });
+    doc.on('error', (error: Error) => {
+      reject(error);
+    });
 
     const width = doc.page.width;
     const height = doc.page.height;

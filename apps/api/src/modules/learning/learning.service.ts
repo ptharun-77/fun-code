@@ -191,10 +191,13 @@ export class LearningService {
       updatedAt: nowIso,
     };
 
+    const existingEnrolledAt: unknown = snap.exists
+      ? snap.data()?.['enrolledAt']
+      : serverTs;
     await docRef.set(
       {
         ...record,
-        enrolledAt: snap.exists ? snap.data()?.['enrolledAt'] : serverTs,
+        enrolledAt: existingEnrolledAt,
         updatedAt: serverTs,
       },
       { merge: true },

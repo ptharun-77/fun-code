@@ -82,7 +82,7 @@ export function ContestsPage(): ReactElement {
                   variant={isRegistered ? 'secondary' : 'primary'}
                   size="sm"
                   disabled={isRegistered}
-                  onClick={() => toggleRegister(contest.id)}
+                  onClick={() => { toggleRegister(contest.id); }}
                 >
                   {isRegistered ? 'Registered' : 'Register'}
                 </Button>

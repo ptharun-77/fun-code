@@ -8,7 +8,7 @@ import type {
 
 @Injectable()
 export class MockAiProviderAdapter implements AiProviderPort {
-  async generateCoachingResponse(
+  generateCoachingResponse(
     ctx: AiCoachingContext,
   ): Promise<AiCoachingResponse> {
     if (ctx.action === 'VISUALIZE') {
@@ -41,14 +41,14 @@ export class MockAiProviderAdapter implements AiProviderPort {
         ],
       };
 
-      return {
+      return Promise.resolve({
         replyMarkdown:
           'Here is a step-by-step visualization showing how indices `i = 0` and `j = 1` combine to reach the target `9`.',
         visualizationPayload,
         tokenUsage: { inputTokens: 48, outputTokens: 96, totalTokens: 144 },
         provider: 'mock',
         model: 'mock-coach-v1',
-      };
+      });
     }
 
     const replyMarkdown = [
@@ -58,11 +58,11 @@ export class MockAiProviderAdapter implements AiProviderPort {
         : 'Try breaking the problem into the smallest sub-step you can verify on the public example first.',
     ].join('\n\n');
 
-    return {
+    return Promise.resolve({
       replyMarkdown,
       tokenUsage: { inputTokens: 42, outputTokens: 64, totalTokens: 106 },
       provider: 'mock',
       model: 'mock-coach-v1',
-    };
+    });
   }
 }

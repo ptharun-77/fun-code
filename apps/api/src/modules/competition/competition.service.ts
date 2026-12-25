@@ -211,7 +211,7 @@ export class CompetitionService {
       score: input.score,
     };
 
-    const snapshotId = `${redisKey.replace(/:/g, '_')}`;
+    const snapshotId = redisKey.replace(/:/g, '_');
     await this.firestore
       .collection('leaderboardSnapshots')
       .doc(snapshotId)
@@ -307,10 +307,10 @@ export class CompetitionService {
       entries = Object.values(metadataMap)
         .map((e) => ({
           rank: 0,
-          userId: String(e.userId ?? ''),
-          displayName: String(e.displayName ?? e.userId ?? ''),
+          userId: e.userId ?? '',
+          displayName: e.displayName ?? e.userId ?? '',
           collegeName: e.collegeName,
-          score: Number(e.score ?? 0),
+          score: e.score ?? 0,
         }))
         .sort((a, b) => b.score - a.score)
         .slice(offset, offset + limit)
@@ -318,8 +318,9 @@ export class CompetitionService {
     }
 
     // Respect student opt-out privacy preference
-    if (options.optOutUserIds && options.optOutUserIds.size > 0) {
-      entries = entries.filter((e) => !options.optOutUserIds!.has(e.userId));
+    const optOutSet = options.optOutUserIds;
+    if (optOutSet && optOutSet.size > 0) {
+      entries = entries.filter((e) => !optOutSet.has(e.userId));
     }
 
     if (options.collegeId) {

@@ -50,17 +50,17 @@ export function CertificateBuilderPage(): ReactElement {
 
   function copyVariable(variable: string): void {
     try {
-      void navigator.clipboard?.writeText(variable);
+      void navigator.clipboard.writeText(variable);
     } catch {
       // ignore in headless/restricted contexts
     }
     setCopiedVar(variable);
-    window.setTimeout(() => setCopiedVar(null), 1500);
+    window.setTimeout(() => { setCopiedVar(null); }, 1500);
   }
 
   function handleSave(): void {
     setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 2000);
+    window.setTimeout(() => { setSavedNotice(false); }, 2000);
   }
 
   return (
@@ -93,7 +93,7 @@ export function CertificateBuilderPage(): ReactElement {
                   <input
                     type="checkbox"
                     checked={enabled[key]}
-                    onChange={() => toggleElement(key)}
+                    onChange={() => { toggleElement(key); }}
                     aria-label={`Toggle ${key}`}
                   />
                 </label>
@@ -207,7 +207,7 @@ export function CertificateBuilderPage(): ReactElement {
                   <button
                     key={variable}
                     type="button"
-                    onClick={() => copyVariable(variable)}
+                    onClick={() => { copyVariable(variable); }}
                     className="flex w-full items-center justify-between rounded-lg border border-fc-border bg-fc-canvas px-3 py-2 font-mono text-[11px] text-fc-primary hover:bg-fc-primary-soft"
                   >
                     <span>{variable}</span>

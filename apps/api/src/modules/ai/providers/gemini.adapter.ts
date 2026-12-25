@@ -113,11 +113,9 @@ export class GeminiAdapter implements AiProviderPort {
         ? this.tryParseVisualizationPayload(rawText)
         : undefined;
 
-    const inputTokens = Number(data.usage?.total_input_tokens ?? 0);
-    const outputTokens = Number(data.usage?.total_output_tokens ?? 0);
-    const totalTokens = Number(
-      data.usage?.total_tokens ?? inputTokens + outputTokens,
-    );
+    const inputTokens = data.usage?.total_input_tokens ?? 0;
+    const outputTokens = data.usage?.total_output_tokens ?? 0;
+    const totalTokens = data.usage?.total_tokens ?? inputTokens + outputTokens;
 
     return {
       replyMarkdown: rawText,

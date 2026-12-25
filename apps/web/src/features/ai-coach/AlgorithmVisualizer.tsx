@@ -37,7 +37,7 @@ export function AlgorithmVisualizer({
         return prev + 1;
       });
     }, 1200);
-    return () => window.clearInterval(timer);
+    return () => { window.clearInterval(timer); };
   }, [isPlaying, maxIndex]);
 
   if (!currentStep) {

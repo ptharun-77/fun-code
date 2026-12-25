@@ -246,7 +246,7 @@ export function AiCoachPanel({
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => handleFeedback(msg.id, 'up')}
+                            onClick={() => { handleFeedback(msg.id, 'up'); }}
                             aria-label="Helpful"
                             className={`rounded-lg p-1.5 transition-colors ${
                               msg.feedback === 'up'
@@ -258,7 +258,7 @@ export function AiCoachPanel({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleFeedback(msg.id, 'down')}
+                            onClick={() => { handleFeedback(msg.id, 'down'); }}
                             aria-label="Not helpful"
                             className={`rounded-lg p-1.5 transition-colors ${
                               msg.feedback === 'down'
@@ -313,7 +313,7 @@ export function AiCoachPanel({
                 <input
                   type="text"
                   value={input}
-                  onChange={(e) => setInput(e.target.value)}
+                  onChange={(e) => { setInput(e.target.value); }}
                   placeholder="Ask your AI Coach a question..."
                   className="flex-1 rounded-xl border border-fc-border bg-fc-canvas px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-fc-primary focus:outline-none focus:ring-2 focus:ring-fc-primary-soft"
                   disabled={isSending}

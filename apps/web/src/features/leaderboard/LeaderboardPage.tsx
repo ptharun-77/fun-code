@@ -114,7 +114,7 @@ export function LeaderboardPage({
                   type="button"
                   role="tab"
                   aria-selected={scope === tab}
-                  onClick={() => setScope(tab)}
+                  onClick={() => { setScope(tab); }}
                   className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                     scope === tab
                       ? 'bg-fc-primary text-white shadow-sm'
@@ -130,7 +130,7 @@ export function LeaderboardPage({
               <select
                 aria-label="Timeframe filter"
                 value={timeframe}
-                onChange={(e) => setTimeframe(e.target.value as LeaderboardTimeframe)}
+                onChange={(e) => { setTimeframe(e.target.value as LeaderboardTimeframe); }}
                 className="rounded-xl border border-fc-border bg-fc-canvas px-3 py-1.5 text-xs text-slate-700"
               >
                 <option value="all">All Time</option>
@@ -141,7 +141,7 @@ export function LeaderboardPage({
               <select
                 aria-label="College filter"
                 value={collegeFilter}
-                onChange={(e) => setCollegeFilter(e.target.value)}
+                onChange={(e) => { setCollegeFilter(e.target.value); }}
                 className="rounded-xl border border-fc-border bg-fc-canvas px-3 py-1.5 text-xs text-slate-700"
               >
                 <option value="ALL">All Colleges</option>
@@ -157,7 +157,7 @@ export function LeaderboardPage({
                 <input
                   type="text"
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => { setSearch(e.target.value); }}
                   placeholder="Search learner..."
                   className="rounded-xl border border-fc-border bg-fc-canvas pl-8 pr-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-fc-primary focus:outline-none"
                 />

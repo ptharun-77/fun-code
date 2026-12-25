@@ -337,7 +337,8 @@ export class AssessmentService {
         } else if (
           q.type === 'OUTPUT_PREDICTION' &&
           typeof q.expectedAnswer === 'string' &&
-          String(answer ?? '').trim() === q.expectedAnswer.trim()
+          (typeof answer === 'string' || typeof answer === 'number') &&
+          String(answer).trim() === q.expectedAnswer.trim()
         ) {
           objectiveScore += q.points;
         }

@@ -66,7 +66,7 @@ export function LearningPage({
       const saved = JSON.parse(raw) as SavedAttemptState;
       if (saved.expiresAtMs > Date.now()) {
         setExpiresAtMs(saved.expiresAtMs);
-        setAnswers(saved.answers ?? {});
+        setAnswers(saved.answers);
         setAttemptActive(true);
       }
     } catch {
@@ -83,14 +83,14 @@ export function LearningPage({
     };
     tick();
     const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
+    return () => { window.clearInterval(id); };
   }, [attemptActive, expiresAtMs]);
 
   function startAssessment(): void {
     const nextExpires = Date.now() + assessmentDurationMinutes * 60_000;
     const saved: SavedAttemptState = { expiresAtMs: nextExpires, answers: {} };
     try {
-      window.localStorage?.setItem(storageKey, JSON.stringify(saved));
+      window.localStorage.setItem(storageKey, JSON.stringify(saved));
     } catch {
       // ignore unavailable storage
     }
@@ -105,7 +105,7 @@ export function LearningPage({
       const next = { ...prev, [questionId]: value };
       if (expiresAtMs) {
         try {
-          window.localStorage?.setItem(
+          window.localStorage.setItem(
             storageKey,
             JSON.stringify({ expiresAtMs, answers: next }),
           );
@@ -137,7 +137,7 @@ export function LearningPage({
             <Button
               variant="primary"
               size="md"
-              onClick={() => setShowPolicyModal(true)}
+              onClick={() => { setShowPolicyModal(true); }}
             >
               <Clock className="h-4 w-4" />
               Start Timed Assessment ({assessmentDurationMinutes} min)
@@ -170,8 +170,7 @@ export function LearningPage({
                   {/* Module Accordion */}
                   <button
                     type="button"
-                    onClick={() =>
-                      setExpandedCourseId(isExpanded ? null : plan.id)
+                    onClick={() => { setExpandedCourseId(isExpanded ? null : plan.id); }
                     }
                     className="mt-4 flex items-center justify-between text-xs font-semibold text-fc-primary"
                   >
@@ -307,7 +306,7 @@ export function LearningPage({
                             type="radio"
                             name={q.questionId}
                             checked={answers[q.questionId] === optIdx}
-                            onChange={() => updateAnswer(q.questionId, optIdx)}
+                            onChange={() => { updateAnswer(q.questionId, optIdx); }}
                           />
                           {opt}
                         </label>
@@ -317,8 +316,7 @@ export function LearningPage({
                     <textarea
                       rows={4}
                       value={String(answers[q.questionId] ?? '')}
-                      onChange={(e) =>
-                        updateAnswer(q.questionId, e.target.value)
+                      onChange={(e) => { updateAnswer(q.questionId, e.target.value); }
                       }
                       placeholder="Write your solution here..."
                       className="w-full rounded-xl border border-fc-border bg-white p-3 font-mono text-xs text-slate-800 focus:border-fc-primary focus:outline-none"
@@ -365,7 +363,7 @@ export function LearningPage({
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => setShowPolicyModal(false)}
+                  onClick={() => { setShowPolicyModal(false); }}
                 >
                   Cancel
                 </Button>

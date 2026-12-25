@@ -5,8 +5,8 @@ import { AssessmentService } from './assessment.service';
 
 describe('AssessmentService auto-scoring', () => {
   const service = new AssessmentService(
-    {} as FirestoreService,
-    {} as AuditLogService,
+    undefined as unknown as FirestoreService,
+    undefined as unknown as AuditLogService,
   );
 
   it('auto-scores MCQ and OUTPUT_PREDICTION immediately and queues CODING/SHORT_ANSWER for rubric review', () => {

@@ -213,26 +213,27 @@ export class AiPolicyService {
       return undefined;
     }
 
-    const record = rawContext as Record<string, unknown>;
-    for (const key of Object.keys(record)) {
-      if (FORBIDDEN_CONTEXT_KEYS.has(key)) {
-        delete record[key];
+    const safeRecord: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(rawContext as Record<string, unknown>)) {
+      if (!FORBIDDEN_CONTEXT_KEYS.has(key)) {
+        safeRecord[key] = value;
       }
     }
 
+    const safe = safeRecord as unknown as PublicProblemContext;
     return {
-      problemId: rawContext.problemId,
-      title: rawContext.title,
-      statement: rawContext.statement,
-      constraints: rawContext.constraints,
-      publicExamples: rawContext.publicExamples?.map((ex) => ({
+      problemId: safe.problemId,
+      title: safe.title,
+      statement: safe.statement,
+      constraints: safe.constraints,
+      publicExamples: safe.publicExamples?.map((ex) => ({
         input: ex.input,
         output: ex.output,
         explanation: ex.explanation,
       })),
-      language: rawContext.language,
-      studentCodeExcerpt: rawContext.studentCodeExcerpt,
-      compilerFeedback: rawContext.compilerFeedback,
+      language: safe.language,
+      studentCodeExcerpt: safe.studentCodeExcerpt,
+      compilerFeedback: safe.compilerFeedback,
     };
   }
 
