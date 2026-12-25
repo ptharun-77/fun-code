@@ -7,3 +7,4 @@ export * from './learning.schema.js';
 export * from './events.schema.js';
 export * from './background-jobs.schema.js';
 export * from './academics.schema.js';
+export * from './intelligence.schema.js';

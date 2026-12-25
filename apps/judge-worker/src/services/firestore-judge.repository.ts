@@ -1,5 +1,6 @@
 import {
   type CheckerConfig,
+  type GrowthEventJobPayload,
   type ProblemVersion,
   type Submission,
   SubmissionStatus,
@@ -7,7 +8,18 @@ import {
   type TestSuite,
   Verdict,
 } from '@fun-code/contracts';
+import { growthEventJobSchema } from '@fun-code/validation';
 import * as admin from 'firebase-admin';
+import type { GrowthEventPublisher } from './growth-events.publisher.js';
+
+const DEFAULT_GROWTH_OUTBOX_LEASE_MS = 30_000;
+
+export function buildGrowthOutboxId(
+  tenantId: string,
+  submissionId: string,
+): string {
+  return `growth-${tenantId}-${submissionId}`;
+}
 
 export interface JudgeExecutionContext {
   submission: Submission;
@@ -28,11 +40,23 @@ export interface PersistSubmissionOutcomeInput {
   compileOutput?: string;
   errorMessage?: string;
   testcaseResults: Array<Omit<SubmissionTestcaseResult, 'createdAt' | 'updatedAt'>>;
+  mode?: 'run' | 'submit';
+  userId?: string;
+  problemId?: string;
+  problemVersionId?: string;
+  languageId?: string;
 }
 
 export interface PersistSubmissionOutcomeResult {
   newlyFinalized: boolean;
   completedAt: string;
+  growthOutboxId?: string;
+  pendingGrowthEvent?: GrowthEventJobPayload;
+}
+
+export interface PendingGrowthOutboxItem {
+  outboxId: string;
+  payload: GrowthEventJobPayload;
 }
 
 export interface JudgeRepository {
@@ -46,6 +70,22 @@ export interface JudgeRepository {
   persistOutcomeIdempotently(
     input: PersistSubmissionOutcomeInput,
   ): Promise<PersistSubmissionOutcomeResult>;
+
+  getPendingGrowthOutbox?(
+    tenantId: string,
+    submissionId: string,
+  ): Promise<PendingGrowthOutboxItem | null>;
+
+  markGrowthEventPublished?(input: {
+    outboxId: string;
+    tenantId: string;
+    submissionId: string;
+  }): Promise<void>;
+
+  recordGrowthEventPublishError?(input: {
+    outboxId: string;
+    errorMessage: string;
+  }): Promise<void>;
 }
 
 /**
@@ -211,11 +251,16 @@ export class FirestoreJudgeRepository implements JudgeRepository {
   ): Promise<PersistSubmissionOutcomeResult> {
     const db = this.getDb();
     const submissionRef = db.collection('submissions').doc(input.submissionId);
+    const outboxId = buildGrowthOutboxId(input.tenantId, input.submissionId);
+    const outboxRef = db.collection('growthEventsOutbox').doc(outboxId);
     const completedAt = new Date().toISOString();
     const serverTs = admin.firestore.FieldValue.serverTimestamp();
 
     return db.runTransaction(async (tx) => {
-      const subSnap = await tx.get(submissionRef);
+      const [subSnap, outboxSnap] = await Promise.all([
+        tx.get(submissionRef),
+        tx.get(outboxRef),
+      ]);
       if (!subSnap.exists) {
         throw new Error(`Submission "${input.submissionId}" was not found`);
       }
@@ -227,18 +272,108 @@ export class FirestoreJudgeRepository implements JudgeRepository {
         );
       }
 
-      // Idempotency guard: do not re-persist or re-emit growthEvents if already finalized for this run
+      const buildSubmitGrowthPayload = (
+        resolvedCompletedAt: string,
+      ): GrowthEventJobPayload | undefined => {
+        if (input.mode !== 'submit') {
+          return undefined;
+        }
+        const userId =
+          input.userId ??
+          (typeof data['userId'] === 'string' ? data['userId'] : '');
+        const problemId =
+          input.problemId ??
+          (typeof data['problemId'] === 'string' ? data['problemId'] : '');
+        const problemVersionId =
+          input.problemVersionId ??
+          (typeof data['problemVersionId'] === 'string'
+            ? data['problemVersionId']
+            : '');
+        const language =
+          input.languageId ??
+          (typeof data['languageId'] === 'string'
+            ? data['languageId']
+            : undefined);
+        if (!userId || !problemId || !problemVersionId) {
+          return undefined;
+        }
+        return growthEventJobSchema.parse({
+          submissionId: input.submissionId,
+          tenantId: input.tenantId,
+          userId,
+          problemId,
+          problemVersionId,
+          verdict: input.verdict,
+          score: input.score,
+          passedCount: input.passedCount,
+          totalCount: input.totalCount,
+          completedAt: resolvedCompletedAt,
+          idempotencyKey: outboxId,
+          eventType: 'submission.completed',
+          ...(language ? { language } : {}),
+        });
+      };
+
+      // Idempotency guard: never re-run finalization writes for an already-completed submission.
+      // If a durable growth outbox entry is still PENDING from a prior BullMQ outage, return it for relay.
       if (
         data['status'] === SubmissionStatus.COMPLETED &&
-        data['growthEventEnqueued'] === true &&
         data['queuedAt'] === input.queuedAt
       ) {
+        const existingCompletedAt =
+          typeof data['completedAt'] === 'string'
+            ? data['completedAt']
+            : completedAt;
+
+        if (outboxSnap.exists) {
+          const outboxData = outboxSnap.data() ?? {};
+          if (outboxData['status'] !== 'COMPLETED' && outboxData['payload']) {
+            const pendingPayload = growthEventJobSchema.parse(
+              outboxData['payload'],
+            );
+            return {
+              newlyFinalized: false,
+              completedAt: existingCompletedAt,
+              growthOutboxId: outboxId,
+              pendingGrowthEvent: pendingPayload,
+            };
+          }
+          return {
+            newlyFinalized: false,
+            completedAt: existingCompletedAt,
+          };
+        }
+
+        if (data['growthEventEnqueued'] === true) {
+          return {
+            newlyFinalized: false,
+            completedAt: existingCompletedAt,
+          };
+        }
+
+        const recoveredPayload = buildSubmitGrowthPayload(existingCompletedAt);
+        if (recoveredPayload) {
+          tx.set(outboxRef, {
+            id: outboxId,
+            tenantId: input.tenantId,
+            submissionId: input.submissionId,
+            status: 'PENDING',
+            attempts: 0,
+            payload: recoveredPayload,
+            createdAt: serverTs,
+            updatedAt: serverTs,
+          });
+          return {
+            newlyFinalized: false,
+            completedAt: existingCompletedAt,
+            growthOutboxId: outboxId,
+            pendingGrowthEvent: recoveredPayload,
+          };
+        }
+
         return {
           newlyFinalized: false,
-          completedAt:
-            typeof data['completedAt'] === 'string'
-              ? data['completedAt']
-              : completedAt,
+          completedAt: existingCompletedAt,
         };
       }
 
@@ -253,6 +388,8 @@ export class FirestoreJudgeRepository implements JudgeRepository {
         });
       }
 
+      const growthPayload = buildSubmitGrowthPayload(completedAt);
+
       const summaryPatch: Record<string, unknown> = {
         status: SubmissionStatus.COMPLETED,
         verdict: input.verdict,
@@ -265,7 +402,7 @@ export class FirestoreJudgeRepository implements JudgeRepository {
         executionTimeMs: input.runtimeMs,
         memoryKb: input.memoryKb,
         memoryUsedKb: input.memoryKb,
-        growthEventEnqueued: true,
+        growthEventEnqueued: false,
         completedAt,
         updatedAt: serverTs,
       };
@@ -279,10 +416,199 @@ export class FirestoreJudgeRepository implements JudgeRepository {
 
       tx.update(submissionRef, summaryPatch);
 
+      if (growthPayload) {
+        tx.set(outboxRef, {
+          id: outboxId,
+          tenantId: input.tenantId,
+          submissionId: input.submissionId,
+          status: 'PENDING',
+          attempts: 0,
+          payload: growthPayload,
+          createdAt: serverTs,
+          updatedAt: serverTs,
+        });
+      }
+
       return {
         newlyFinalized: true,
         completedAt,
+        ...(growthPayload
+          ? {
+              growthOutboxId: outboxId,
+              pendingGrowthEvent: growthPayload,
+            }
+          : {}),
       };
     });
+  }
+
+  async getPendingGrowthOutbox(
+    tenantId: string,
+    submissionId: string,
+  ): Promise<PendingGrowthOutboxItem | null> {
+    const db = this.getDb();
+    const outboxId = buildGrowthOutboxId(tenantId, submissionId);
+    const snap = await db.collection('growthEventsOutbox').doc(outboxId).get();
+    if (!snap.exists) {
+      return null;
+    }
+    const data = snap.data() ?? {};
+    if (data['status'] === 'COMPLETED' || !data['payload']) {
+      return null;
+    }
+    return {
+      outboxId,
+      payload: growthEventJobSchema.parse(data['payload']),
+    };
+  }
+
+  async markGrowthEventPublished(input: {
+    outboxId: string;
+    tenantId: string;
+    submissionId: string;
+  }): Promise<void> {
+    const db = this.getDb();
+    const outboxRef = db.collection('growthEventsOutbox').doc(input.outboxId);
+    const submissionRef = db.collection('submissions').doc(input.submissionId);
+    const serverTs = admin.firestore.FieldValue.serverTimestamp();
+    const publishedAt = new Date().toISOString();
+
+    await db.runTransaction(async (tx) => {
+      const [outboxSnap, subSnap] = await Promise.all([
+        tx.get(outboxRef),
+        tx.get(submissionRef),
+      ]);
+      if (outboxSnap.exists) {
+        tx.set(
+          outboxRef,
+          {
+            status: 'COMPLETED',
+            publishedAt,
+            updatedAt: serverTs,
+          },
+          { merge: true },
+        );
+      }
+      if (subSnap.exists) {
+        const subData = subSnap.data() ?? {};
+        if (subData['tenantId'] === input.tenantId) {
+          tx.update(submissionRef, {
+            growthEventEnqueued: true,
+            updatedAt: serverTs,
+          });
+        }
+      }
+    });
+  }
+
+  async recordGrowthEventPublishError(input: {
+    outboxId: string;
+    errorMessage: string;
+  }): Promise<void> {
+    const db = this.getDb();
+    const outboxRef = db.collection('growthEventsOutbox').doc(input.outboxId);
+    const serverTs = admin.firestore.FieldValue.serverTimestamp();
+
+    await db.runTransaction(async (tx) => {
+      const outboxSnap = await tx.get(outboxRef);
+      if (!outboxSnap.exists) {
+        return;
+      }
+      const data = outboxSnap.data() ?? {};
+      if (data['status'] === 'COMPLETED') {
+        return;
+      }
+      tx.set(
+        outboxRef,
+        {
+          status: 'PENDING',
+          attempts: Number(data['attempts'] ?? 0) + 1,
+          lastError: input.errorMessage.slice(0, 500),
+          relayLeaseExpiresAtMs: 0,
+          updatedAt: serverTs,
+        },
+        { merge: true },
+      );
+    });
+  }
+
+  async relayPendingGrowthOutbox(
+    publisher: GrowthEventPublisher,
+    opts?: { limit?: number; leaseMs?: number; now?: () => Date },
+  ): Promise<number> {
+    const db = this.getDb();
+    const limit = opts?.limit ?? 25;
+    const leaseMs = opts?.leaseMs ?? DEFAULT_GROWTH_OUTBOX_LEASE_MS;
+    const nowFn = opts?.now ?? (() => new Date());
+
+    const pendingSnap = await db
+      .collection('growthEventsOutbox')
+      .where('status', '==', 'PENDING')
+      .limit(limit)
+      .get();
+
+    let relayed = 0;
+
+    for (const doc of pendingSnap.docs) {
+      const outboxId = doc.id;
+      const outboxRef = db.collection('growthEventsOutbox').doc(outboxId);
+
+      const claimed = await db.runTransaction<{
+        tenantId: string;
+        submissionId: string;
+        payload: GrowthEventJobPayload;
+      } | null>(async (tx) => {
+        const snap = await tx.get(outboxRef);
+        if (!snap.exists) {
+          return null;
+        }
+        const data = snap.data() ?? {};
+        if (data['status'] === 'COMPLETED' || !data['payload']) {
+          return null;
+        }
+        const nowMs = nowFn().getTime();
+        const leaseExpiresAtMs = Number(data['relayLeaseExpiresAtMs'] ?? 0);
+        if (leaseExpiresAtMs > nowMs) {
+          return null;
+        }
+        const payload = growthEventJobSchema.parse(data['payload']);
+        tx.set(
+          outboxRef,
+          {
+            relayLeaseExpiresAtMs: nowMs + leaseMs,
+            attempts: Number(data['attempts'] ?? 0) + 1,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+        return {
+          tenantId: payload.tenantId,
+          submissionId: payload.submissionId,
+          payload,
+        };
+      });
+
+      if (!claimed) {
+        continue;
+      }
+
+      try {
+        await publisher.enqueueGrowthEvent(claimed.payload);
+        await this.markGrowthEventPublished({
+          outboxId,
+          tenantId: claimed.tenantId,
+          submissionId: claimed.submissionId,
+        });
+        relayed += 1;
+      } catch (err: unknown) {
+        await this.recordGrowthEventPublishError({
+          outboxId,
+          errorMessage:
+            err instanceof Error ? err.message : 'Growth outbox relay failed',
+        });
+      }
+    }
+
+    return relayed;
   }
 }
