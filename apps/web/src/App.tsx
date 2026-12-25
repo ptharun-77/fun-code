@@ -12,7 +12,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { RealtimeProvider } from './contexts/RealtimeContext';
 import { ToastProvider } from './contexts/ToastContext';
-import { isGlobalAdminRole, resolveActiveTenantId } from './lib/apiClient';
+import { resolveActiveTenantId } from './lib/apiClient';
 import { queryClient } from './lib/queryClient';
 import {
   AuthenticatedRoute,
@@ -21,7 +21,30 @@ import {
   RoleRoute,
 } from './routes';
 
-const LoginPageRoute = lazyRoute(() => import('./features/auth/LoginPage'));
+const LandingPageRoute = lazyRoute(async () => {
+  const m = await import('./features/public/LandingPage');
+  return { default: m.LandingPage };
+});
+const LoginPageRoute = lazyRoute(async () => {
+  const m = await import('./features/auth/LoginPage');
+  return { default: m.LoginPage };
+});
+const SignupPageRoute = lazyRoute(async () => {
+  const m = await import('./features/auth/SignupPage');
+  return { default: m.SignupPage };
+});
+const StudentDashboardRoute = lazyRoute(
+  () => import('./features/student-dashboard/StudentDashboardPage'),
+);
+const CodingWorkspaceRoute = lazyRoute(
+  () => import('./features/workspace/CodingWorkspacePage'),
+);
+const ProfileRoute = lazyRoute(
+  () => import('./features/profile/ProfilePage'),
+);
+const SettingsRoute = lazyRoute(
+  () => import('./features/profile/SettingsPage'),
+);
 const AdminDashboardRoute = lazyRoute(
   () => import('./features/admin/AdminDashboardPage'),
 );
@@ -68,19 +91,6 @@ function ActiveRoleGuard({
   );
 }
 
-function HomeRedirect(): ReactElement {
-  const { user, memberships } = useAuth();
-  if (isGlobalAdminRole(user)) {
-    return <Navigate to="/admin/dashboard" replace />;
-  }
-  const activeTenantId = resolveActiveTenantId(user, memberships);
-  const membership = memberships.find((m) => m.tenantId === activeTenantId);
-  if (membership?.role === Role.MENTOR) {
-    return <Navigate to="/mentor/dashboard" replace />;
-  }
-  return <Navigate to="/admin/dashboard" replace />;
-}
-
 export function AppRoutes(): ReactElement {
   const navigate = useNavigate();
 
@@ -92,24 +102,83 @@ export function AppRoutes(): ReactElement {
       }}
     >
       <Routes>
+        {/* Public V1–V5 Routes */}
+        <Route
+          path="/"
+          element={
+            <PublicRoute>
+              <LandingPageRoute />
+            </PublicRoute>
+          }
+        />
         <Route
           path="/login"
           element={
-            <PublicRoute guestOnly redirectTo="/">
+            <PublicRoute guestOnly redirectTo="/dashboard">
               <LoginPageRoute />
             </PublicRoute>
           }
         />
-
         <Route
-          path="/"
+          path="/signup"
+          element={
+            <PublicRoute guestOnly redirectTo="/dashboard">
+              <SignupPageRoute />
+            </PublicRoute>
+          }
+        />
+
+        {/* Authenticated Student & Workspace Routes (V1–V5) */}
+        <Route
+          path="/dashboard"
           element={
             <AuthenticatedRoute>
-              <HomeRedirect />
+              <StudentDashboardRoute />
+            </AuthenticatedRoute>
+          }
+        />
+        <Route
+          path="/problems"
+          element={
+            <AuthenticatedRoute>
+              <CodingWorkspaceRoute />
+            </AuthenticatedRoute>
+          }
+        />
+        <Route
+          path="/problems/:slug"
+          element={
+            <AuthenticatedRoute>
+              <CodingWorkspaceRoute />
+            </AuthenticatedRoute>
+          }
+        />
+        <Route
+          path="/workspace"
+          element={
+            <AuthenticatedRoute>
+              <CodingWorkspaceRoute />
+            </AuthenticatedRoute>
+          }
+        />
+        <Route
+          path="/profile"
+          element={
+            <AuthenticatedRoute>
+              <ProfileRoute />
+            </AuthenticatedRoute>
+          }
+        />
+        <Route
+          path="/settings"
+          element={
+            <AuthenticatedRoute>
+              <SettingsRoute />
             </AuthenticatedRoute>
           }
         />
 
+        {/* Stage 4 Admin & Mentor Dashboard Routes */}
         <Route
           path="/admin/dashboard"
           element={
@@ -125,7 +194,10 @@ export function AppRoutes(): ReactElement {
             </ActiveRoleGuard>
           }
         />
-
+        <Route
+          path="/admin/analytics"
+          element={<Navigate to="/admin/dashboard" replace />}
+        />
         <Route
           path="/admin/rosterimport"
           element={
@@ -141,12 +213,10 @@ export function AppRoutes(): ReactElement {
             </ActiveRoleGuard>
           }
         />
-
         <Route
           path="/admin/roster-import"
           element={<Navigate to="/admin/rosterimport" replace />}
         />
-
         <Route
           path="/admin/tenants"
           element={
@@ -158,7 +228,6 @@ export function AppRoutes(): ReactElement {
             </ActiveRoleGuard>
           }
         />
-
         <Route
           path="/admin/audit-logs"
           element={
@@ -173,7 +242,6 @@ export function AppRoutes(): ReactElement {
             </ActiveRoleGuard>
           }
         />
-
         <Route
           path="/mentor/dashboard"
           element={
