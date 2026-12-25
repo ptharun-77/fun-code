@@ -1,39 +1,87 @@
+import { Role } from '@fun-code/contracts';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { Badge, Card } from '@fun-code/ui';
-import { Code2 } from 'lucide-react';
-import type { ReactElement } from 'react';
-import { BrowserRouter, Route, Routes, useNavigate } from 'react-router-dom';
+import type { ReactElement, ReactNode } from 'react';
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useNavigate,
+} from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthProvider } from './contexts/AuthContext';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { RealtimeProvider } from './contexts/RealtimeContext';
 import { ToastProvider } from './contexts/ToastContext';
+import { isGlobalAdminRole, resolveActiveTenantId } from './lib/apiClient';
 import { queryClient } from './lib/queryClient';
+import {
+  AuthenticatedRoute,
+  lazyRoute,
+  PublicRoute,
+  RoleRoute,
+} from './routes';
 
-function ScaffoldHome(): ReactElement {
+const LoginPageRoute = lazyRoute(() => import('./features/auth/LoginPage'));
+const AdminDashboardRoute = lazyRoute(
+  () => import('./features/admin/AdminDashboardPage'),
+);
+const RosterImportRoute = lazyRoute(
+  () => import('./features/admin/RosterImportPage'),
+);
+const TenantManagementRoute = lazyRoute(
+  () => import('./features/admin/TenantManagementPage'),
+);
+const AuditLogsRoute = lazyRoute(
+  () => import('./features/admin/AuditLogsPage'),
+);
+const MentorDashboardRoute = lazyRoute(
+  () => import('./features/mentor/MentorDashboardPage'),
+);
+
+interface ActiveRoleGuardProps {
+  allowedRoles: readonly Role[];
+  scope?: 'global' | 'any';
+  children: ReactNode;
+}
+
+function ActiveRoleGuard({
+  allowedRoles,
+  scope = 'any',
+  children,
+}: ActiveRoleGuardProps): ReactElement {
+  const { user, memberships } = useAuth();
+  const hasGlobal =
+    user?.globalRole !== undefined && allowedRoles.includes(user.globalRole);
+  const activeTenantId =
+    scope === 'any' && !hasGlobal
+      ? resolveActiveTenantId(user, memberships)
+      : undefined;
+
   return (
-    <main className="min-h-screen bg-fc-canvas flex items-center justify-center p-6">
-      <Card className="max-w-lg w-full space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-fc-primary-soft text-fc-primary">
-              <Code2 className="h-5 w-5" />
-            </span>
-            <div>
-              <h1 className="text-xl font-bold text-slate-900">FUN CODE</h1>
-              <p className="text-xs text-slate-500">Monorepo Web Shell</p>
-            </div>
-          </div>
-          <Badge variant="success">Scaffold Ready</Badge>
-        </div>
-        <p className="text-sm text-slate-600">
-          React 18 + Vite + Tailwind CSS + React Router v6 + TanStack Query + Zustand + Zod.
-        </p>
-      </Card>
-    </main>
+    <RoleRoute
+      allowedRoles={allowedRoles}
+      scope={scope}
+      tenantId={activeTenantId}
+    >
+      {children}
+    </RoleRoute>
   );
 }
 
-function AppRoutes(): ReactElement {
+function HomeRedirect(): ReactElement {
+  const { user, memberships } = useAuth();
+  if (isGlobalAdminRole(user)) {
+    return <Navigate to="/admin/dashboard" replace />;
+  }
+  const activeTenantId = resolveActiveTenantId(user, memberships);
+  const membership = memberships.find((m) => m.tenantId === activeTenantId);
+  if (membership?.role === Role.MENTOR) {
+    return <Navigate to="/mentor/dashboard" replace />;
+  }
+  return <Navigate to="/admin/dashboard" replace />;
+}
+
+export function AppRoutes(): ReactElement {
   const navigate = useNavigate();
 
   return (
@@ -44,7 +92,106 @@ function AppRoutes(): ReactElement {
       }}
     >
       <Routes>
-        <Route path="*" element={<ScaffoldHome />} />
+        <Route
+          path="/login"
+          element={
+            <PublicRoute guestOnly redirectTo="/">
+              <LoginPageRoute />
+            </PublicRoute>
+          }
+        />
+
+        <Route
+          path="/"
+          element={
+            <AuthenticatedRoute>
+              <HomeRedirect />
+            </AuthenticatedRoute>
+          }
+        />
+
+        <Route
+          path="/admin/dashboard"
+          element={
+            <ActiveRoleGuard
+              allowedRoles={[
+                Role.SUPER_ADMIN,
+                Role.PLATFORM_ADMIN,
+                Role.COLLEGE_ADMIN,
+                Role.COLLEGE_COORDINATOR,
+              ]}
+            >
+              <AdminDashboardRoute />
+            </ActiveRoleGuard>
+          }
+        />
+
+        <Route
+          path="/admin/rosterimport"
+          element={
+            <ActiveRoleGuard
+              allowedRoles={[
+                Role.SUPER_ADMIN,
+                Role.PLATFORM_ADMIN,
+                Role.COLLEGE_ADMIN,
+                Role.COLLEGE_COORDINATOR,
+              ]}
+            >
+              <RosterImportRoute />
+            </ActiveRoleGuard>
+          }
+        />
+
+        <Route
+          path="/admin/roster-import"
+          element={<Navigate to="/admin/rosterimport" replace />}
+        />
+
+        <Route
+          path="/admin/tenants"
+          element={
+            <ActiveRoleGuard
+              scope="global"
+              allowedRoles={[Role.SUPER_ADMIN, Role.PLATFORM_ADMIN]}
+            >
+              <TenantManagementRoute />
+            </ActiveRoleGuard>
+          }
+        />
+
+        <Route
+          path="/admin/audit-logs"
+          element={
+            <ActiveRoleGuard
+              allowedRoles={[
+                Role.SUPER_ADMIN,
+                Role.PLATFORM_ADMIN,
+                Role.COLLEGE_ADMIN,
+              ]}
+            >
+              <AuditLogsRoute />
+            </ActiveRoleGuard>
+          }
+        />
+
+        <Route
+          path="/mentor/dashboard"
+          element={
+            <ActiveRoleGuard
+              allowedRoles={[
+                Role.SUPER_ADMIN,
+                Role.PLATFORM_ADMIN,
+                Role.COLLEGE_ADMIN,
+                Role.COLLEGE_COORDINATOR,
+                Role.MENTOR,
+              ]}
+            >
+              <MentorDashboardRoute />
+            </ActiveRoleGuard>
+          }
+        />
+
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </ErrorBoundary>
   );
