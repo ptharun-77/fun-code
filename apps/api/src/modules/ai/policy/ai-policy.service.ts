@@ -184,7 +184,16 @@ export class AiPolicyService {
     // Only FULL policy permits Hint Level 8 (full solution disclosure).
     const maxPermittedLevel = effectivePolicy === 'FULL' ? 8 : 7;
     const clampedLevel = Math.max(1, Math.min(maxPermittedLevel, nextRawLevel));
-    const hintStep = HINT_LADDER[clampedLevel - 1] ?? HINT_LADDER[0];
+    const defaultHintStep: HintLadderStep = {
+      level: 1,
+      code: 'NO_HINT',
+      label: 'No hint',
+      guidance:
+        'Ask the learner what they have tried so far and how they understand the problem.',
+      isSolutionDisclosure: false,
+    };
+    const hintStep: HintLadderStep =
+      HINT_LADDER.find((step) => step.level === clampedLevel) ?? defaultHintStep;
     const solutionDisclosure =
       hintStep.isSolutionDisclosure && effectivePolicy === 'FULL';
 
