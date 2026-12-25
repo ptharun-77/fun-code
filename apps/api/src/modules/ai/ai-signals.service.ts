@@ -1,4 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { FirestoreService } from '../../common/firestore/firestore.service';
 import type { LearningSignalInput } from './ai.schemas';
 
@@ -54,6 +59,53 @@ export class AiSignalsService {
       };
     }
 
+    if (input.taskMode === 'ASSESSMENT') {
+      if (!input.assessmentId || !input.attemptId) {
+        throw new BadRequestException({
+          code: 'ASSESSMENT_SIGNAL_CONTEXT_REQUIRED',
+          message:
+            'Assessment integrity signals require both assessmentId and attemptId.',
+        });
+      }
+
+      const assessmentSnap = await this.firestore
+        .collection('assessments')
+        .doc(input.assessmentId)
+        .get();
+      if (
+        !assessmentSnap.exists ||
+        assessmentSnap.data()?.['tenantId'] !== tenantId
+      ) {
+        throw new NotFoundException({
+          code: 'ASSESSMENT_NOT_FOUND',
+          message: `Assessment "${input.assessmentId}" not found in tenant`,
+        });
+      }
+
+      const attemptSnap = await this.firestore
+        .collection('assessmentAttempts')
+        .doc(input.attemptId)
+        .get();
+      const attemptData = attemptSnap.data() ?? {};
+      if (!attemptSnap.exists) {
+        throw new NotFoundException({
+          code: 'ATTEMPT_NOT_FOUND',
+          message: `Assessment attempt "${input.attemptId}" not found`,
+        });
+      }
+      if (
+        attemptData['tenantId'] !== tenantId ||
+        attemptData['uid'] !== userId ||
+        attemptData['assessmentId'] !== input.assessmentId
+      ) {
+        throw new ForbiddenException({
+          code: 'ATTEMPT_ASSOCIATION_MISMATCH',
+          message:
+            'Attempt does not belong to the specified assessment, tenant, and user.',
+        });
+      }
+    }
+
     const confidenceLabel = this.computeNeutralConfidence(input);
     const explanation = this.buildNeutralExplanation(input);
 
@@ -65,6 +117,8 @@ export class AiSignalsService {
       eventType: input.eventType,
       sizeBucket: input.sizeBucket,
       problemId: input.problemId,
+      ...(input.assessmentId ? { assessmentId: input.assessmentId } : {}),
+      ...(input.attemptId ? { attemptId: input.attemptId } : {}),
       taskMode: input.taskMode,
       occurredAt: input.timestamp,
       confidenceLabel,

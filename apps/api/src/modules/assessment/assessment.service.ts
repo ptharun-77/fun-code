@@ -59,6 +59,8 @@ export interface AssessmentAttemptRecord {
 export interface IntegrityReviewRecord {
   id: string;
   assessmentId: string;
+  attemptId?: string;
+  problemId?: string;
   tenantId: string;
   userId: string;
   eventType: string;
@@ -281,6 +283,24 @@ export class AssessmentService {
     attemptId: string,
   ): Promise<AssessmentAttemptRecord> {
     const attempt = await this.requireOwnedAttempt(tenantId, uid, attemptId);
+    if (attempt.status !== 'IN_PROGRESS') {
+      throw new BadRequestException({
+        code: 'ATTEMPT_NOT_ACTIVE',
+        message: 'Assessment attempt has already been submitted or expired',
+      });
+    }
+
+    if (Date.now() > Date.parse(attempt.expiresAt)) {
+      await this.firestore
+        .collection('assessmentAttempts')
+        .doc(attemptId)
+        .set({ status: 'EXPIRED' }, { merge: true });
+      throw new BadRequestException({
+        code: 'ATTEMPT_EXPIRED',
+        message: 'Server-authoritative timer has expired; submission rejected.',
+      });
+    }
+
     const assessment = await this.requireAssessment(
       tenantId,
       attempt.assessmentId,
@@ -289,15 +309,11 @@ export class AssessmentService {
     const { objectiveScore, objectiveMaxScore, manualReviewQueued } =
       this.scoreAttempt(assessment.questions, attempt.answers);
 
-    const isExpired = Date.now() > Date.parse(attempt.expiresAt);
-    const status: AssessmentAttemptRecord['status'] = isExpired
-      ? 'EXPIRED'
-      : 'SUBMITTED';
     const submittedAt = new Date().toISOString();
 
     const updated: AssessmentAttemptRecord = {
       ...attempt,
-      status,
+      status: 'SUBMITTED',
       objectiveScore,
       objectiveMaxScore,
       manualReviewQueued,
@@ -360,7 +376,7 @@ export class AssessmentService {
       .collection('activityEvents')
       .where('tenantId', '==', tenantId)
       .where('category', '==', 'INTEGRITY_REVIEW_SIGNAL')
-      .where('problemId', '==', assessmentId)
+      .where('assessmentId', '==', assessmentId)
       .limit(200)
       .get();
 
@@ -368,7 +384,9 @@ export class AssessmentService {
       const data = doc.data();
       return {
         id: doc.id,
-        assessmentId,
+        assessmentId: String(data['assessmentId'] ?? assessmentId),
+        attemptId: data['attemptId'] as string | undefined,
+        problemId: data['problemId'] as string | undefined,
         tenantId,
         userId: String(data['userId'] ?? ''),
         eventType: String(data['eventType'] ?? ''),
@@ -394,10 +412,21 @@ export class AssessmentService {
   ): Promise<{ reviewId: string; decision: IntegrityDecisionInput['decision']; reviewedAt: string }> {
     const docRef = this.firestore.collection('activityEvents').doc(reviewId);
     const snap = await docRef.get();
-    if (!snap.exists || snap.data()?.['tenantId'] !== tenantId) {
+    const data = snap.data();
+    if (!snap.exists || data?.['tenantId'] !== tenantId) {
       throw new NotFoundException({
         code: 'INTEGRITY_REVIEW_NOT_FOUND',
         message: `Integrity review "${reviewId}" not found`,
+      });
+    }
+    if (
+      data['category'] !== 'INTEGRITY_REVIEW_SIGNAL' ||
+      data['assessmentId'] !== assessmentId
+    ) {
+      throw new ForbiddenException({
+        code: 'INTEGRITY_REVIEW_ASSESSMENT_MISMATCH',
+        message:
+          'Integrity review event does not belong to the requested assessment.',
       });
     }
 

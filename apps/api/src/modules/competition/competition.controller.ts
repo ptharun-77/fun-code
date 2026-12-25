@@ -56,8 +56,13 @@ export class CompetitionController {
     @Body(new ZodValidationPipe(createContestSchema))
     body: CreateContestInput,
   ): Promise<ContestRecord> {
-    const { auth, tenantId } = this.requireContext(request);
-    return this.competitionService.createContest(tenantId, auth.uid, body);
+    const { auth, tenantId, role } = this.requireContext(request);
+    return this.competitionService.createContest(
+      tenantId,
+      auth.uid,
+      body,
+      role,
+    );
   }
 
   @Get('contests')
@@ -121,25 +126,28 @@ export class CompetitionController {
   @RequireRoles(
     Role.SUPER_ADMIN,
     Role.PLATFORM_ADMIN,
-    Role.COLLEGE_ADMIN,
     Role.CONTEST_MANAGER,
   )
   @ApiOperation({
     summary:
-      'Update a user score in Redis Sorted Set + Firestore snapshot and emit delta event',
+      'Update a user score in Redis Sorted Set + Firestore snapshot (platform admin or verified contest evaluation)',
   })
   async updateScore(
     @Req() request: AppRequest,
     @Body(new ZodValidationPipe(updateLeaderboardScoreSchema))
     body: UpdateLeaderboardScoreInput,
   ): Promise<LeaderboardDeltaEvent> {
-    const { tenantId } = this.requireContext(request);
-    return this.competitionService.updateLeaderboardScore(tenantId, body);
+    const { auth, tenantId, role } = this.requireContext(request);
+    return this.competitionService.updateLeaderboardScore(tenantId, body, {
+      uid: auth.uid,
+      role,
+    });
   }
 
   private requireContext(request: AppRequest): {
     auth: NonNullable<AppRequest['auth']>;
     tenantId: string;
+    role: Role;
   } {
     if (!request.auth || !request.tenantContext) {
       throw new UnauthorizedException({
@@ -150,6 +158,7 @@ export class CompetitionController {
     return {
       auth: request.auth,
       tenantId: request.tenantContext.tenantId,
+      role: request.tenantContext.role,
     };
   }
 }

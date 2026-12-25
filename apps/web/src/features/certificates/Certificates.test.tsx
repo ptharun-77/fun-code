@@ -21,11 +21,30 @@ describe('CertificateBuilderPage', () => {
     expect(screen.queryByText('Certificate of Achievement')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Save Template/i }));
-    expect(screen.getByText('Template Saved')).toBeTruthy();
+    expect(
+      screen.getByText(/Preview Only — Connect API to Save/i),
+    ).toBeTruthy();
   });
 });
 
 describe('PublicVerifyCertificatePage', () => {
+  it('renders pending state for PENDING certificate', () => {
+    render(
+      <PublicVerifyCertificatePage
+        certificate={{
+          certificateId: 'cert-pending',
+          studentName: 'Adhiraj',
+          collegeName: 'FUN CODE Institute',
+          courseName: 'DSA Foundations',
+          issuedAt: '2026-12-23T00:00:00Z',
+          status: 'PENDING',
+        }}
+      />,
+    );
+
+    expect(screen.getByText('Issuance Pending')).toBeTruthy();
+  });
+
   it('renders verified state for ACTIVE certificate', () => {
     render(
       <PublicVerifyCertificatePage

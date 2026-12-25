@@ -13,7 +13,7 @@ export interface PublicCertificateData {
   collegeName: string;
   courseName: string;
   issuedAt: string;
-  status: 'ACTIVE' | 'REVOKED' | 'EXPIRED';
+  status: 'PENDING' | 'ACTIVE' | 'REVOKED' | 'EXPIRED';
   downloadUrl?: string;
 }
 
@@ -26,6 +26,7 @@ export function PublicVerifyCertificatePage({
 }: PublicVerifyCertificatePageProps): ReactElement {
   const isActive = certificate.status === 'ACTIVE';
   const isRevoked = certificate.status === 'REVOKED';
+  const isPending = certificate.status === 'PENDING';
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-fc-canvas p-4 md:p-6">
@@ -57,8 +58,16 @@ export function PublicVerifyCertificatePage({
               ? 'Certificate Verified'
               : isRevoked
                 ? 'Certificate Revoked'
-                : 'Certificate Expired'}
+                : isPending
+                  ? 'Issuance Pending'
+                  : 'Certificate Expired'}
           </h1>
+          {isPending && (
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+              This certificate PDF is still being generated and verified. It is
+              not yet active.
+            </p>
+          )}
           {isRevoked && (
             <p className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-fc-danger">
               Warning: This certificate has been revoked by the issuing

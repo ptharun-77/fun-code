@@ -32,7 +32,9 @@ export const updateLeaderboardScoreSchema = z
     userId: z.string().min(1).max(128),
     displayName: z.string().min(1).max(120),
     collegeName: z.string().max(160).optional(),
-    score: z.number().finite(),
+    contestId: z.string().min(1).max(128).optional(),
+    submissionId: z.string().min(1).max(128).optional(),
+    score: z.number().finite().min(0),
     scope: z.string().min(1).max(64).default('global'),
     timeframe: z.enum(['all', 'weekly', 'monthly']).default('all'),
   })

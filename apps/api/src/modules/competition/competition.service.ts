@@ -1,3 +1,4 @@
+import type { Role } from '@fun-code/contracts';
 import {
   ForbiddenException,
   Injectable,
@@ -5,6 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { FirestoreService } from '../../common/firestore/firestore.service';
+import { AuditLogService } from '../platform-ops/audit-log.service';
 import { RealtimeGateway } from '../../realtime/realtime.gateway';
 import type {
   ContestScope,
@@ -66,13 +68,26 @@ export class CompetitionService {
     private readonly firestore: FirestoreService,
     private readonly redisStore: LeaderboardRedisStore,
     @Optional() private readonly realtimeGateway?: RealtimeGateway,
+    @Optional() private readonly auditLogService?: AuditLogService,
   ) {}
+
+  private isPlatformAdminRole(role?: string): boolean {
+    return role === 'SUPER_ADMIN' || role === 'PLATFORM_ADMIN';
+  }
 
   async createContest(
     tenantId: string,
     actorUid: string,
     input: CreateContestInput,
+    actorRole?: Role,
   ): Promise<ContestRecord> {
+    if (input.scope === 'GLOBAL' && !this.isPlatformAdminRole(actorRole)) {
+      throw new ForbiddenException({
+        code: 'GLOBAL_CONTEST_REQUIRES_PLATFORM_ROLE',
+        message: 'Only SUPER_ADMIN or PLATFORM_ADMIN can create global contests.',
+      });
+    }
+
     const docRef = this.firestore.collection('contests').doc();
     const nowIso = new Date().toISOString();
     const serverTs = this.firestore.serverTimestamp();
@@ -191,7 +206,60 @@ export class CompetitionService {
   async updateLeaderboardScore(
     tenantId: string,
     input: UpdateLeaderboardScoreInput,
+    actor?: { uid: string; role: Role },
   ): Promise<LeaderboardDeltaEvent> {
+    const isPlatformAdmin = this.isPlatformAdminRole(actor?.role);
+
+    // Non-platform roles cannot submit arbitrary or unverified global/user scores.
+    if (actor && !isPlatformAdmin) {
+      if (input.scope.toLowerCase() === 'global') {
+        throw new ForbiddenException({
+          code: 'GLOBAL_SCORE_SUBMISSION_FORBIDDEN',
+          message:
+            'Only platform administrators or verified server evaluations can update global scores.',
+        });
+      }
+      if (!input.contestId || !input.submissionId) {
+        throw new ForbiddenException({
+          code: 'VERIFIED_EVALUATION_REQUIRED',
+          message:
+            'Leaderboard score updates require verified contestId and submissionId.',
+        });
+      }
+
+      const participantSnap = await this.firestore
+        .collection('contestParticipants')
+        .doc(`${input.contestId}_${input.userId}`)
+        .get();
+      if (
+        !participantSnap.exists ||
+        participantSnap.data()?.['tenantId'] !== tenantId
+      ) {
+        throw new ForbiddenException({
+          code: 'CONTEST_PARTICIPANT_INVALID',
+          message: 'User is not a registered participant in this tenant contest.',
+        });
+      }
+
+      const submissionSnap = await this.firestore
+        .collection('submissions')
+        .doc(input.submissionId)
+        .get();
+      const subData = submissionSnap.data();
+      if (
+        !submissionSnap.exists ||
+        subData?.['tenantId'] !== tenantId ||
+        subData['userId'] !== input.userId ||
+        subData['status'] !== 'COMPLETED'
+      ) {
+        throw new ForbiddenException({
+          code: 'SUBMISSION_VERIFICATION_FAILED',
+          message:
+            'Submission must exist, belong to the user and tenant, and be COMPLETED.',
+        });
+      }
+    }
+
     const redisKey = this.buildRedisKey(tenantId, input.scope, input.timeframe);
     const { rank } = await this.redisStore.zadd(
       redisKey,
@@ -239,6 +307,22 @@ export class CompetitionService {
       updatedAt: new Date().toISOString(),
     };
     this.realtimeGateway?.server?.emit('leaderboard.updated', delta);
+
+    if (actor && this.auditLogService) {
+      await this.auditLogService.record({
+        tenantId,
+        actorId: actor.uid,
+        actorRole: actor.role,
+        action: 'LEADERBOARD_SCORE_UPDATED',
+        targetType: 'leaderboard',
+        targetId: `${input.scope}:${input.userId}`,
+        changes: {
+          score: input.score,
+          contestId: input.contestId,
+          submissionId: input.submissionId,
+        },
+      });
+    }
 
     return delta;
   }

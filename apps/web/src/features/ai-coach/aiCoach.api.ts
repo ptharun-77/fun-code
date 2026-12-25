@@ -84,52 +84,47 @@ export async function sendAiCoachMessage(
     'x-tenant-id': params.tenantId,
   };
 
-  try {
-    let sessionId = params.sessionId;
-    if (!sessionId) {
-      const sessionRes = await fetch(`${baseUrl}/ai/sessions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          problemId: params.problemId,
-          taskMode: params.taskMode,
-          policyLevel: params.policyLevel,
-        }),
-      });
-      if (!sessionRes.ok) {
-        return buildLocalCoachFallback(params);
-      }
-      const sessionJson = (await sessionRes.json()) as { id: string };
-      sessionId = sessionJson.id;
-    }
-
-    const msgRes = await fetch(`${baseUrl}/ai/sessions/${sessionId}/messages`, {
+  let sessionId = params.sessionId;
+  if (!sessionId) {
+    const sessionRes = await fetch(`${baseUrl}/ai/sessions`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        action: params.action,
-        message: params.message,
+        problemId: params.problemId,
+        taskMode: params.taskMode,
       }),
     });
-
-    if (!msgRes.ok) {
-      return buildLocalCoachFallback(params);
+    if (!sessionRes.ok) {
+      throw new Error(`Failed to create AI coaching session (HTTP ${sessionRes.status}).`);
     }
-
-    const data = (await msgRes.json()) as {
-      session: { currentHintLevel: number };
-      assistantMessage: AiChatMessage;
-    };
-
-    return {
-      sessionId,
-      nextHintLevel: data.session.currentHintLevel,
-      assistantMessage: data.assistantMessage,
-      usedFallbackDemo: false,
-    };
-  } catch {
-    return buildLocalCoachFallback(params);
+    const sessionJson = (await sessionRes.json()) as { id: string };
+    sessionId = sessionJson.id;
   }
+
+  const msgRes = await fetch(`${baseUrl}/ai/sessions/${sessionId}/messages`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      action: params.action,
+      message: params.message,
+    }),
+  });
+
+  if (!msgRes.ok) {
+    throw new Error(`AI Coach request failed (HTTP ${msgRes.status}).`);
+  }
+
+  const data = (await msgRes.json()) as {
+    session: { currentHintLevel: number };
+    assistantMessage: AiChatMessage;
+  };
+
+  return {
+    sessionId,
+    nextHintLevel: data.session.currentHintLevel,
+    assistantMessage: data.assistantMessage,
+    usedFallbackDemo: false,
+  };
 }
 
 export async function submitAiCoachFeedback(params: {

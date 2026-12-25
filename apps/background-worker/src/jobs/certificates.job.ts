@@ -184,26 +184,26 @@ export async function runCertificatesJob(
     storage: BackgroundStorageAdapter;
   },
 ): Promise<CertificateJobOutput> {
-  const pdfBuffer = await renderStyledCertificatePdf(input);
+  const certRef = deps.db.collection('certificates').doc(input.certificateId);
   const storageKey = `certificates/${input.tenantId}/${input.certificateId}.pdf`;
   const verificationUrl = `/verify/${input.certificateId}`;
 
-  const stored = await deps.storage.putObject({
-    key: storageKey,
-    body: pdfBuffer,
-    contentType: 'application/pdf',
-    metadata: {
-      tenantId: input.tenantId,
-      certificateId: input.certificateId,
-    },
-  });
+  try {
+    const pdfBuffer = await renderStyledCertificatePdf(input);
+    const stored = await deps.storage.putObject({
+      key: storageKey,
+      body: pdfBuffer,
+      contentType: 'application/pdf',
+      metadata: {
+        tenantId: input.tenantId,
+        certificateId: input.certificateId,
+      },
+    });
 
-  await deps.db
-    .collection('certificates')
-    .doc(input.certificateId)
-    .set(
+    await certRef.set(
       {
         status: 'ACTIVE',
+        renderStatus: 'COMPLETED',
         storageKey: stored.key,
         pdfSizeBytes: stored.sizeBytes,
         verificationUrl,
@@ -212,11 +212,25 @@ export async function runCertificatesJob(
       { merge: true },
     );
 
-  return {
-    certificateId: input.certificateId,
-    storageKey: stored.key,
-    sizeBytes: stored.sizeBytes,
-    verificationUrl,
-    status: 'ACTIVE',
-  };
+    return {
+      certificateId: input.certificateId,
+      storageKey: stored.key,
+      sizeBytes: stored.sizeBytes,
+      verificationUrl,
+      status: 'ACTIVE',
+    };
+  } catch (error) {
+    // Never mark a certificate ACTIVE when PDF generation or storage fails.
+    await certRef
+      .set(
+        {
+          status: 'PENDING',
+          renderStatus: 'FAILED',
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      )
+      .catch(() => undefined);
+    throw error;
+  }
 }

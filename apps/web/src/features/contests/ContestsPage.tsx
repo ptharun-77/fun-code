@@ -30,25 +30,59 @@ const DEMO_CONTESTS: readonly ContestListItem[] = [
   },
 ];
 
-export function ContestsPage(): ReactElement {
-  const [registeredIds, setRegisteredIds] = useState<string[]>([]);
+export interface ContestsPageProps {
+  contests?: readonly ContestListItem[];
+  onRegister?: (contestId: string) => Promise<void>;
+}
 
-  function toggleRegister(id: string): void {
-    setRegisteredIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+export function ContestsPage({
+  contests = DEMO_CONTESTS,
+  onRegister,
+}: ContestsPageProps = {}): ReactElement {
+  const [registeredIds, setRegisteredIds] = useState<string[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const isDemoData = contests === DEMO_CONTESTS;
+
+  async function handleRegister(id: string): Promise<void> {
+    if (!onRegister) {
+      setNotice('Demo preview only — connect backend API to confirm contest registration.');
+      return;
+    }
+    setNotice(null);
+    try {
+      await onRegister(id);
+      setRegisteredIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    } catch (err) {
+      setNotice(
+        err instanceof Error ? err.message : 'Contest registration failed.',
+      );
+    }
   }
 
   return (
     <main className="min-h-screen bg-fc-canvas p-4 md:p-6">
       <div className="mx-auto max-w-5xl space-y-4">
-        <header>
-          <h1 className="text-2xl font-bold text-slate-900">Contests</h1>
-          <p className="text-sm text-slate-500">
-            Compete in global and campus coding contests with live rankings.
-          </p>
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">Contests</h1>
+            <p className="text-sm text-slate-500">
+              Compete in global and campus coding contests with live rankings.
+            </p>
+          </div>
+          {isDemoData && <Badge variant="warning">Demo Data</Badge>}
         </header>
 
+        {notice && (
+          <div
+            role="status"
+            className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-800"
+          >
+            {notice}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {DEMO_CONTESTS.map((contest) => {
+          {contests.map((contest) => {
             const isRegistered = registeredIds.includes(contest.id);
             return (
               <Card key={contest.id} className="space-y-3 p-5">
@@ -82,7 +116,9 @@ export function ContestsPage(): ReactElement {
                   variant={isRegistered ? 'secondary' : 'primary'}
                   size="sm"
                   disabled={isRegistered}
-                  onClick={() => { toggleRegister(contest.id); }}
+                  onClick={() => {
+                    void handleRegister(contest.id);
+                  }}
                 >
                   {isRegistered ? 'Registered' : 'Register'}
                 </Button>

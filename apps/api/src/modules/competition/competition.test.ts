@@ -1,3 +1,4 @@
+import type { Role } from '@fun-code/contracts';
 import { ForbiddenException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import type { FirestoreService } from '../../common/firestore/firestore.service';
@@ -98,6 +99,46 @@ describe('CompetitionService leaderboards', () => {
     );
     await expect(
       service.getLeaderboard('t1', 'global', { globalDisabledByTenant: true }),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('Phase 4: blocks college admin from creating GLOBAL contest and unverified score updates', async () => {
+    const service = new CompetitionService(
+      undefined as unknown as FirestoreService,
+      undefined as unknown as LeaderboardRedisStore,
+    );
+
+    await expect(
+      service.createContest(
+        't1',
+        'college-admin-1',
+        {
+          title: 'Fake Global Contest',
+          scope: 'GLOBAL',
+          startAt: '2026-12-26T00:00:00Z',
+          endAt: '2026-12-26T02:00:00Z',
+          durationMinutes: 120,
+          problemSet: ['p1'],
+          penaltyMinutesPerWrong: 10,
+          tieBreakRule: 'SCORE_THEN_TIME',
+          aiPolicy: 'DISABLED',
+        },
+        'COLLEGE_ADMIN' as unknown as Role,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    await expect(
+      service.updateLeaderboardScore(
+        't1',
+        {
+          userId: 'other-user',
+          displayName: 'Other User',
+          score: 9999,
+          scope: 'global',
+          timeframe: 'all',
+        },
+        { uid: 'manager-1', role: 'CONTEST_MANAGER' as unknown as Role },
+      ),
     ).rejects.toThrow(ForbiddenException);
   });
 });

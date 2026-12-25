@@ -96,12 +96,19 @@ export function LeaderboardPage({
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Leaderboard</h1>
             <p className="text-sm text-slate-500">
-              Real-time rankings powered by Redis Sorted Sets &amp; delta updates.
+              {rows === DEMO_ROWS
+                ? 'Demo preview showing sample ranking data (not live Redis feed).'
+                : 'Real-time rankings powered by Redis Sorted Sets & delta updates.'}
             </p>
           </div>
-          <Badge variant="indigo">
-            {scope} • {timeframe.toUpperCase()}
-          </Badge>
+          <div className="flex items-center gap-2">
+            {rows === DEMO_ROWS && (
+              <Badge variant="warning">Demo Data</Badge>
+            )}
+            <Badge variant="indigo">
+              {scope} • {timeframe.toUpperCase()}
+            </Badge>
+          </div>
         </header>
 
         {/* Scope Tabs + Filters */}

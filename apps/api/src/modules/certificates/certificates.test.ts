@@ -53,12 +53,43 @@ describe('CertificatesService', () => {
     );
     expect(addJob).toHaveBeenCalledTimes(1);
 
-    // Public verify returns ONLY permitted public fields (no userId, no score)
+    // Newly generated PENDING certificate MUST report PENDING (never ACTIVE)
+    const pendingVerify = await service.verifyCertificatePublic(cert.certificateId);
+    expect(pendingVerify.status).toBe('PENDING');
+    expect(pendingVerify.hasPdf).toBe(false);
+    expect('userId' in pendingVerify).toBe(false);
+    expect('score' in pendingVerify).toBe(false);
+
+    // Failed PDF render MUST stay PENDING
+    docs.set(cert.certificateId, {
+      ...(docs.get(cert.certificateId) ?? {}),
+      renderStatus: 'FAILED',
+      storageKey: `certificates/tenant-1/${cert.certificateId}.pdf`,
+    });
+    const failedVerify = await service.verifyCertificatePublic(cert.certificateId);
+    expect(failedVerify.status).toBe('PENDING');
+
+    // Only ACTIVE + valid storageKey matching certificateId reports ACTIVE
+    docs.set(cert.certificateId, {
+      ...(docs.get(cert.certificateId) ?? {}),
+      status: 'ACTIVE',
+      renderStatus: 'COMPLETED',
+      storageKey: `certificates/tenant-1/${cert.certificateId}.pdf`,
+    });
     const verified = await service.verifyCertificatePublic(cert.certificateId);
     expect(verified.studentName).toBe('Adhiraj');
     expect(verified.status).toBe('ACTIVE');
+    expect(verified.hasPdf).toBe(true);
     expect('userId' in verified).toBe(false);
     expect('score' in verified).toBe(false);
+
+    // Invalid certificate ID rejected
+    await expect(service.verifyCertificatePublic('bad/id')).rejects.toThrow();
+
+    // Missing certificate ID throws NotFound
+    await expect(
+      service.verifyCertificatePublic('00000000-0000-4000-8000-000000000000'),
+    ).rejects.toThrow();
 
     // Admin revoke logs immutable audit entry and flips public status to REVOKED
     const adminRole: Role = 'COLLEGE_ADMIN' as unknown as Role;

@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import type { Role } from '@fun-code/contracts';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { FirestoreService } from '../../common/firestore/firestore.service';
 import type { CourseModule, CreateCourseInput } from './learning.schemas';
 
@@ -62,7 +63,20 @@ export class LearningService {
     tenantId: string,
     actorUid: string,
     input: CreateCourseInput,
+    actorRole?: Role,
   ): Promise<CourseRecord> {
+    const isPlatformAdmin =
+      actorRole === undefined
+        ? false
+        : (actorRole as string) === 'SUPER_ADMIN' ||
+          (actorRole as string) === 'PLATFORM_ADMIN';
+    if (input.scope === 'GLOBAL' && !isPlatformAdmin) {
+      throw new ForbiddenException({
+        code: 'GLOBAL_COURSE_REQUIRES_PLATFORM_ROLE',
+        message: 'Only SUPER_ADMIN or PLATFORM_ADMIN can create global courses.',
+      });
+    }
+
     const docRef = this.firestore.collection('courses').doc();
     const nowIso = new Date().toISOString();
     const serverTs = this.firestore.serverTimestamp();

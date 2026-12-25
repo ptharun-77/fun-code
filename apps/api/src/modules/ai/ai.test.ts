@@ -1,10 +1,15 @@
-import { ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import type { FirestoreService } from '../../common/firestore/firestore.service';
 import { AiSignalsService } from './ai-signals.service';
 import {
+  createAiSessionSchema,
   learningSignalSchema,
+  sendAiMessageSchema,
   visualizationPayloadSchema,
 } from './ai.schemas';
 import { AiPolicyService } from './policy/ai-policy.service';
@@ -199,14 +204,62 @@ describe('AiSignalsService & validation (FR-AI-009)', () => {
     expect(writtenDocs[0]?.['category']).toBe('LEARNING_SIGNAL');
   });
 
-  it('logs a neutral human-review signal in ASSESSMENT mode with no auto-penalty', async () => {
-    const { service, writtenDocs } = createMockFirestore();
+  it('logs a neutral human-review signal in ASSESSMENT mode with associated assessmentId and attemptId and no auto-penalty', async () => {
+    const writtenDocs: Array<Record<string, unknown>> = [];
+    const service = {
+      collection: (name: string) => ({
+        doc: (docId?: string) => {
+          const id = docId ?? 'mock-doc-1';
+          return {
+            id,
+            get: vi.fn(() => {
+              if (name === 'assessments' && id === 'assess-1') {
+                return Promise.resolve({
+                  exists: true,
+                  data: () => ({ tenantId: 'tenant-1' }),
+                });
+              }
+              if (name === 'assessmentAttempts' && id === 'attempt-1') {
+                return Promise.resolve({
+                  exists: true,
+                  data: () => ({
+                    tenantId: 'tenant-1',
+                    uid: 'user-1',
+                    assessmentId: 'assess-1',
+                  }),
+                });
+              }
+              return Promise.resolve({ exists: false, data: () => undefined });
+            }),
+            set: vi.fn((data: Record<string, unknown>) => {
+              writtenDocs.push({ ...data, id });
+              return Promise.resolve();
+            }),
+          };
+        },
+      }),
+      serverTimestamp: () => 'SERVER_TS',
+    } as unknown as FirestoreService;
     const signals = new AiSignalsService(service);
 
+    // Rejects missing assessmentId/attemptId
+    await expect(
+      signals.processSignal('tenant-1', 'user-1', {
+        eventType: 'PASTE',
+        sizeBucket: 'LARGE',
+        problemId: 'two-sum',
+        taskMode: 'ASSESSMENT',
+        timestamp: '2026-12-21T10:00:00Z',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Accepts properly associated assessment + attempt
     const res = await signals.processSignal('tenant-1', 'user-1', {
       eventType: 'PASTE',
       sizeBucket: 'LARGE',
       problemId: 'two-sum',
+      assessmentId: 'assess-1',
+      attemptId: 'attempt-1',
       taskMode: 'ASSESSMENT',
       timestamp: '2026-12-21T10:00:00Z',
     });
@@ -215,7 +268,30 @@ describe('AiSignalsService & validation (FR-AI-009)', () => {
     expect(res.confidenceLabel).toBe('HIGH');
     expect(res.autoPenaltyApplied).toBe(false);
     expect(res.explanation).toContain('human review');
+    expect(writtenDocs[0]?.['assessmentId']).toBe('assess-1');
+    expect(writtenDocs[0]?.['attemptId']).toBe('attempt-1');
+    expect(writtenDocs[0]?.['problemId']).toBe('two-sum');
     expect(writtenDocs[0]?.['reviewStatus']).toBe('PENDING_HUMAN_REVIEW');
+  });
+
+  it('Phase 1: rejects client policyLevel and overridePolicyLevel in strict request schemas', () => {
+    const createPipe = new ZodValidationPipe(createAiSessionSchema);
+    expect(() =>
+      createPipe.transform({
+        problemId: 'two-sum',
+        taskMode: 'ASSESSMENT',
+        policyLevel: 'FULL',
+      }),
+    ).toThrow();
+
+    const msgPipe = new ZodValidationPipe(sendAiMessageSchema);
+    expect(() =>
+      msgPipe.transform({
+        action: 'PROGRESSIVE_HINT',
+        message: 'Give me the answer',
+        overridePolicyLevel: 'FULL',
+      }),
+    ).toThrow();
   });
 });
 

@@ -110,7 +110,9 @@ export const createAiSessionSchema = z
   .object({
     problemId: z.string().min(1).max(128),
     taskMode: aiTaskModeSchema,
-    policyLevel: aiPolicyLevelSchema.optional(),
+    assignmentId: z.string().min(1).max(128).optional(),
+    assessmentId: z.string().min(1).max(128).optional(),
+    contestId: z.string().min(1).max(128).optional(),
     title: z.string().min(1).max(200).optional(),
     contextRef: z.string().max(200).optional(),
   })
@@ -123,7 +125,6 @@ export const sendAiMessageSchema = z
     message: z.string().min(1).max(4_000),
     problemContext: publicProblemContextSchema.optional(),
     requestedHintLevel: z.number().int().min(1).max(8).optional(),
-    overridePolicyLevel: aiPolicyLevelSchema.optional(),
   })
   .strict();
 export type SendAiMessageInput = z.infer<typeof sendAiMessageSchema>;
@@ -139,12 +140,15 @@ export type AiMessageFeedbackInput = z.infer<typeof aiMessageFeedbackSchema>;
 /**
  * Minimal Learning Signal Schema (FR-AI-009 & SRS §9.4).
  * `.strict()` rejects any request containing raw clipboard text or unexpected fields.
+ * Assessment-related signals associate `assessmentId` and `attemptId` separately from `problemId`.
  */
 export const learningSignalSchema = z
   .object({
     eventType: z.enum(SIGNAL_EVENT_TYPES),
     sizeBucket: z.enum(SIGNAL_SIZE_BUCKETS),
     problemId: z.string().min(1).max(128),
+    assessmentId: z.string().min(1).max(128).optional(),
+    attemptId: z.string().min(1).max(128).optional(),
     taskMode: aiTaskModeSchema,
     timestamp: z.string().datetime({ offset: true }).or(z.string().min(1).max(64)),
   })

@@ -92,8 +92,10 @@ export function AiCoachPanel({
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [hintLevel, setHintLevel] = useState(2);
   const [isSending, setIsSending] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
+  const isDemoMode = !accessToken || !tenantId;
   const isRestricted = policyLevel === 'DISABLED';
   const hintLabel = HINT_LEVEL_LABELS[hintLevel] ?? 'Concept Hint';
 
@@ -122,6 +124,7 @@ export function AiCoachPanel({
 
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
+    setErrorMessage(null);
     setIsSending(true);
 
     try {
@@ -140,6 +143,12 @@ export function AiCoachPanel({
       setSessionId(res.sessionId);
       setHintLevel(res.nextHintLevel);
       setMessages((prev) => [...prev, res.assistantMessage]);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach AI Coach service. Please try again.',
+      );
     } finally {
       setIsSending(false);
     }
@@ -183,6 +192,9 @@ export function AiCoachPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {isDemoMode && (
+              <Badge variant="warning">Demo Mode — Local Preview</Badge>
+            )}
             <Badge variant="indigo">
               Level {hintLevel}/8: {hintLabel}
             </Badge>
@@ -279,6 +291,14 @@ export function AiCoachPanel({
                 <div className="flex items-center gap-2 text-xs text-slate-500">
                   <CoachAvatar size={26} />
                   <span>Thinking through the next best hint...</span>
+                </div>
+              )}
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-fc-danger"
+                >
+                  {errorMessage}
                 </div>
               )}
               <div ref={endRef} />

@@ -271,8 +271,8 @@ export function LearningPage({
                   Active Timed Assessment
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Server-authoritative timer • Answers autosaved locally for
-                  refresh recovery
+                  Demo preview — connect backend API for server-authoritative
+                  timer &amp; attempt persistence
                 </p>
               </div>
               <Badge variant="warning">

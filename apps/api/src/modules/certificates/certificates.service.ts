@@ -1,5 +1,6 @@
 import { Role } from '@fun-code/contracts';
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
   Optional,
@@ -56,7 +57,7 @@ export interface PublicCertificateVerification {
   collegeName: string;
   courseName: string;
   issuedAt: string;
-  status: 'ACTIVE' | 'REVOKED' | 'EXPIRED';
+  status: 'PENDING' | 'ACTIVE' | 'REVOKED' | 'EXPIRED';
   verificationUrl: string;
   hasPdf: boolean;
 }
@@ -249,24 +250,36 @@ export class CertificatesService {
   async verifyCertificatePublic(
     certificateId: string,
   ): Promise<PublicCertificateVerification> {
+    const trimmedId = certificateId.trim();
+    if (!trimmedId || trimmedId.includes('/') || trimmedId.length > 128) {
+      throw new BadRequestException({
+        code: 'INVALID_CERTIFICATE_ID',
+        message: 'Invalid certificate ID format',
+      });
+    }
+
     const snap = await this.firestore
       .collection('certificates')
-      .doc(certificateId)
+      .doc(trimmedId)
       .get();
 
     if (!snap.exists) {
       throw new NotFoundException({
         code: 'CERTIFICATE_NOT_FOUND',
-        message: `Certificate "${certificateId}" not found`,
+        message: `Certificate "${trimmedId}" not found`,
       });
     }
 
     const data = snap.data() ?? {};
     const rawStatus = String(data['status'] ?? 'PENDING');
+    const renderStatus = String(data['renderStatus'] ?? '');
+    const storageKey =
+      typeof data['storageKey'] === 'string' ? data['storageKey'] : '';
+    const hasPdf = storageKey.length > 0 && storageKey.includes(snap.id);
     const expiresAt =
       typeof data['expiresAt'] === 'string' ? data['expiresAt'] : undefined;
 
-    let status: PublicCertificateVerification['status'] = 'ACTIVE';
+    let status: PublicCertificateVerification['status'] = 'PENDING';
     if (rawStatus === 'REVOKED') {
       status = 'REVOKED';
     } else if (
@@ -274,9 +287,17 @@ export class CertificatesService {
       (expiresAt && Date.parse(expiresAt) < Date.now())
     ) {
       status = 'EXPIRED';
+    } else if (
+      (rawStatus === 'ACTIVE' || renderStatus === 'COMPLETED') &&
+      hasPdf &&
+      renderStatus !== 'FAILED'
+    ) {
+      status = 'ACTIVE';
+    } else {
+      status = 'PENDING';
     }
 
-    // Return ONLY permitted public fields — never private student data
+    // Return ONLY permitted public fields — never private student or tenant data
     return {
       certificateId: snap.id,
       studentName: String(data['studentName'] ?? data['recipientName'] ?? ''),
@@ -285,8 +306,7 @@ export class CertificatesService {
       issuedAt: String(data['issuedAt'] ?? ''),
       status,
       verificationUrl: String(data['verificationUrl'] ?? `/verify/${snap.id}`),
-      hasPdf:
-        typeof data['storageKey'] === 'string' && data['storageKey'].length > 0,
+      hasPdf,
     };
   }
 }

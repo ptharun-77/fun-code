@@ -28,7 +28,13 @@ const TEMPLATE_VARIABLES = [
   '{{VERIFICATION_URL}}',
 ] as const;
 
-export function CertificateBuilderPage(): ReactElement {
+export interface CertificateBuilderPageProps {
+  onSaveTemplate?: (enabledElements: Record<ElementToggleKey, boolean>) => Promise<void>;
+}
+
+export function CertificateBuilderPage({
+  onSaveTemplate,
+}: CertificateBuilderPageProps = {}): ReactElement {
   const [enabled, setEnabled] = useState<Record<ElementToggleKey, boolean>>({
     Background: true,
     Heading: true,
@@ -42,7 +48,9 @@ export function CertificateBuilderPage(): ReactElement {
     Logo: true,
   });
   const [copiedVar, setCopiedVar] = useState<string | null>(null);
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<
+    { type: 'saved' | 'demo' | 'error'; text: string } | null
+  >(null);
 
   function toggleElement(key: ElementToggleKey): void {
     setEnabled((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -58,9 +66,20 @@ export function CertificateBuilderPage(): ReactElement {
     window.setTimeout(() => { setCopiedVar(null); }, 1500);
   }
 
-  function handleSave(): void {
-    setSavedNotice(true);
-    window.setTimeout(() => { setSavedNotice(false); }, 2000);
+  async function handleSave(): Promise<void> {
+    if (!onSaveTemplate) {
+      setSaveStatus({
+        type: 'demo',
+        text: 'Preview Only — Connect API to Save',
+      });
+      return;
+    }
+    try {
+      await onSaveTemplate(enabled);
+      setSaveStatus({ type: 'saved', text: 'Template Saved' });
+    } catch {
+      setSaveStatus({ type: 'error', text: 'Save Failed' });
+    }
   }
 
   return (
@@ -76,7 +95,19 @@ export function CertificateBuilderPage(): ReactElement {
               copy dynamic placeholders.
             </p>
           </div>
-          {savedNotice && <Badge variant="success">Template Saved</Badge>}
+          {saveStatus && (
+            <Badge
+              variant={
+                saveStatus.type === 'saved'
+                  ? 'success'
+                  : saveStatus.type === 'error'
+                    ? 'danger'
+                    : 'warning'
+              }
+            >
+              {saveStatus.text}
+            </Badge>
+          )}
         </header>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[240px_1fr_260px]">
@@ -230,7 +261,9 @@ export function CertificateBuilderPage(): ReactElement {
                 variant="primary"
                 size="sm"
                 className="w-full"
-                onClick={handleSave}
+                onClick={() => {
+                  void handleSave();
+                }}
               >
                 <Save className="h-4 w-4" />
                 Save Template

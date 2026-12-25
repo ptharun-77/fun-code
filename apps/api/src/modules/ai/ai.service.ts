@@ -34,6 +34,9 @@ export interface AiSessionRecord {
   problemId: string;
   taskMode: AiTaskMode;
   policyLevel: AiPolicyLevel;
+  assignmentId?: string;
+  assessmentId?: string;
+  contestId?: string;
   title?: string;
   contextRef?: string;
   currentHintLevel: number;
@@ -89,14 +92,80 @@ export class AiService {
     @Inject(AI_PROVIDER_PORT) private readonly aiProvider: AiProviderPort,
   ) {}
 
+  async resolveServerSidePolicy(
+    tenantId: string,
+    taskMode: AiTaskMode,
+    refs: {
+      assignmentId?: string;
+      assessmentId?: string;
+      contestId?: string;
+    } = {},
+  ): Promise<AiPolicyLevel> {
+    if (taskMode === 'ASSIGNMENT' && refs.assignmentId) {
+      const snap = await this.firestore
+        .collection('assignments')
+        .doc(refs.assignmentId)
+        .get();
+      if (!snap.exists || snap.data()?.['tenantId'] !== tenantId) {
+        throw new ForbiddenException({
+          code: 'ASSIGNMENT_CONTEXT_INVALID',
+          message: 'Referenced assignment does not belong to this tenant',
+        });
+      }
+      const policy = snap.data()?.['aiPolicy'] as AiPolicyLevel | undefined;
+      return this.aiPolicyService.resolveEffectivePolicy(taskMode, policy);
+    }
+
+    if (taskMode === 'ASSESSMENT' && refs.assessmentId) {
+      const snap = await this.firestore
+        .collection('assessments')
+        .doc(refs.assessmentId)
+        .get();
+      if (!snap.exists || snap.data()?.['tenantId'] !== tenantId) {
+        throw new ForbiddenException({
+          code: 'ASSESSMENT_CONTEXT_INVALID',
+          message: 'Referenced assessment does not belong to this tenant',
+        });
+      }
+      const policy = snap.data()?.['aiPolicy'] as AiPolicyLevel | undefined;
+      return this.aiPolicyService.resolveEffectivePolicy(taskMode, policy);
+    }
+
+    if (taskMode === 'CONTEST' && refs.contestId) {
+      const snap = await this.firestore
+        .collection('contests')
+        .doc(refs.contestId)
+        .get();
+      const data = snap.data() ?? {};
+      if (
+        !snap.exists ||
+        (data['scope'] !== 'GLOBAL' && data['tenantId'] !== tenantId)
+      ) {
+        throw new ForbiddenException({
+          code: 'CONTEST_CONTEXT_INVALID',
+          message: 'Referenced contest does not belong to this tenant',
+        });
+      }
+      const policy = data['aiPolicy'] as AiPolicyLevel | undefined;
+      return this.aiPolicyService.resolveEffectivePolicy(taskMode, policy);
+    }
+
+    return this.aiPolicyService.resolveEffectivePolicy(taskMode);
+  }
+
   async createSession(
     tenantId: string,
     auth: VerifiedAuthContext,
     input: CreateAiSessionInput,
   ): Promise<AiSessionRecord> {
-    const policyLevel = this.aiPolicyService.resolveEffectivePolicy(
+    const policyLevel = await this.resolveServerSidePolicy(
+      tenantId,
       input.taskMode,
-      input.policyLevel,
+      {
+        assignmentId: input.assignmentId,
+        assessmentId: input.assessmentId,
+        contestId: input.contestId,
+      },
     );
 
     const docRef = this.firestore.collection('aiSessions').doc();
@@ -110,6 +179,9 @@ export class AiService {
       problemId: input.problemId,
       taskMode: input.taskMode,
       policyLevel,
+      assignmentId: input.assignmentId,
+      assessmentId: input.assessmentId,
+      contestId: input.contestId,
       title: input.title,
       contextRef: input.contextRef,
       currentHintLevel: 0,
@@ -179,9 +251,19 @@ export class AiService {
       input.problemContext,
     );
 
+    const authoritativePolicy = await this.resolveServerSidePolicy(
+      tenantId,
+      session.taskMode,
+      {
+        assignmentId: session.assignmentId,
+        assessmentId: session.assessmentId,
+        contestId: session.contestId,
+      },
+    );
+
     const policyEval = this.aiPolicyService.evaluateCall({
       taskMode: session.taskMode,
-      policyLevel: input.overridePolicyLevel ?? session.policyLevel,
+      policyLevel: authoritativePolicy,
       action: input.action,
       currentHintLevel: session.currentHintLevel,
       requestedHintLevel: input.requestedHintLevel,

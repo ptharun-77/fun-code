@@ -61,8 +61,8 @@ export class LearningController {
     @Body(new ZodValidationPipe(createCourseSchema))
     body: CreateCourseInput,
   ): Promise<CourseRecord> {
-    const { auth, tenantId } = this.requireContext(request);
-    return this.learningService.createCourse(tenantId, auth.uid, body);
+    const { auth, tenantId, role } = this.requireContext(request);
+    return this.learningService.createCourse(tenantId, auth.uid, body, role);
   }
 
   @Post(':id/enroll')
@@ -96,6 +96,7 @@ export class LearningController {
   private requireContext(request: AppRequest): {
     auth: NonNullable<AppRequest['auth']>;
     tenantId: string;
+    role: Role;
   } {
     if (!request.auth || !request.tenantContext) {
       throw new UnauthorizedException({
@@ -106,6 +107,7 @@ export class LearningController {
     return {
       auth: request.auth,
       tenantId: request.tenantContext.tenantId,
+      role: request.tenantContext.role,
     };
   }
 }
