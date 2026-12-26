@@ -137,6 +137,89 @@ describe('LearningPage', () => {
     });
   });
 
+  it('shows visible autosave error and allows user to retry saving', async () => {
+    let autosaveAttempts = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url.endsWith('/attempts')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                attempt: {
+                  id: 'attempt-retry-1',
+                  assessmentId: 'assess-1',
+                  tenantId: 'tenant-1',
+                  uid: 'u1',
+                  frozenVersion: 1,
+                  startedAt: '2026-12-26T00:00:00.000Z',
+                  expiresAt: new Date(Date.now() + 900_000).toISOString(),
+                  status: 'IN_PROGRESS',
+                  answers: {},
+                  objectiveScore: 0,
+                  objectiveMaxScore: 0,
+                  manualReviewQueued: false,
+                },
+                policyNotice: {
+                  durationMinutes: 15,
+                  aiPolicy: 'DISABLED',
+                  integritySignalsEnabled: ['PASTE'],
+                },
+              }),
+          });
+        }
+        autosaveAttempts += 1;
+        if (autosaveAttempts === 1) {
+          return Promise.resolve({ ok: false, status: 500 });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ id: 'attempt-retry-1' }),
+        });
+      }),
+    );
+
+    render(
+      <LearningPage
+        assessmentId="assess-1"
+        tenantId="tenant-1"
+        accessToken="tok-123"
+        assessmentQuestions={[
+          {
+            questionId: 'q1',
+            type: 'MCQ',
+            prompt: 'Complexity of merge sort?',
+            options: ['O(n)', 'O(n log n)'],
+          },
+        ]}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Start Timed Assessment/i }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: /I Understand — Start Assessment/i }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Complexity of merge sort?')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByLabelText('O(n log n)'));
+    await waitFor(() => {
+      expect(screen.getByText('Save Error')).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Retry Save/i })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry Save/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Autosaved')).toBeTruthy();
+    });
+    expect(autosaveAttempts).toBe(2);
+  });
+
   it('does not trust client localStorage to restore or extend an assessment attempt on reload', () => {
     // Recovery note: LearningPage no longer uses client localStorage for attempt
     // state or expiry. Full browser-refresh recovery awaits a dedicated backend

@@ -21,8 +21,24 @@ describe('LeaderboardPage', () => {
     expect(screen.getByText('Adhiraj (You)')).toBeTruthy();
   });
 
-  it('fetches backend scope endpoint when tab changes in live mode', async () => {
+  it('fetches all four backend scopes with query params and handles empty/error states', async () => {
+    const requestedUrls: string[] = [];
     const fetchMock = vi.fn((url: string) => {
+      requestedUrls.push(url);
+      if (url.includes('/batch')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              scope: 'batch',
+              timeframe: 'weekly',
+              version: 2,
+              source: 'firestore_snapshot',
+              entries: [],
+              nextCursor: null,
+            }),
+        });
+      }
       const scope = url.includes('/college')
         ? 'college'
         : url.includes('/department')
@@ -73,5 +89,28 @@ describe('LeaderboardPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Top department')).toBeTruthy();
     });
+
+    fireEvent.change(screen.getByLabelText('Timeframe filter'), {
+      target: { value: 'weekly' },
+    });
+    fireEvent.change(screen.getByLabelText('College filter'), {
+      target: { value: 'mit-1' },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Search learner/i), {
+      target: { value: 'Alice' },
+    });
+    fireEvent.click(screen.getByRole('tab', { name: 'Batch' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/No leaderboard entries found for Batch/i),
+      ).toBeTruthy();
+    });
+
+    const lastUrl = requestedUrls[requestedUrls.length - 1] ?? '';
+    expect(lastUrl).toContain('/api/v1/leaderboards/batch?');
+    expect(lastUrl).toContain('timeframe=weekly');
+    expect(lastUrl).toContain('collegeId=mit-1');
+    expect(lastUrl).toContain('search=Alice');
   });
 });

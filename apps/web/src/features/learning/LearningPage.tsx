@@ -118,21 +118,16 @@ export function LearningPage({
     }
   }
 
-  function handleAnswerChange(
-    questionId: string,
-    value: string | number,
-  ): void {
-    const next = { ...answers, [questionId]: value };
-    setAnswers(next);
-
+  function triggerAutosave(nextAnswers: Record<string, string | number>): void {
     if (!attempt || !accessToken || !tenantId || attempt.status !== 'IN_PROGRESS') {
       return;
     }
 
     setAutosaveStatus('saving');
+    setAssessmentError(null);
     void autosaveAssessmentAttempt({
       attemptId: attempt.id,
-      answers: next,
+      answers: nextAnswers,
       accessToken,
       tenantId,
     })
@@ -145,6 +140,15 @@ export function LearningPage({
           err instanceof Error ? err.message : 'Autosave failed.',
         );
       });
+  }
+
+  function handleAnswerChange(
+    questionId: string,
+    value: string | number,
+  ): void {
+    const next = { ...answers, [questionId]: value };
+    setAnswers(next);
+    triggerAutosave(next);
   }
 
   async function handleSubmitAssessment(): Promise<void> {
@@ -338,6 +342,10 @@ export function LearningPage({
                 <p className="text-xs text-slate-500">
                   Attempt ID: {attempt.id} • Server expiry: {attempt.expiresAt}
                 </p>
+                <p className="text-[11px] text-slate-400">
+                  Refresh-recovery limitation: reloading clears local view state
+                  until GET /api/v1/assessment-attempts/:attemptId is added.
+                </p>
               </div>
               <div className="flex items-center gap-2">
                 {autosaveStatus === 'saving' && (
@@ -347,7 +355,18 @@ export function LearningPage({
                   <Badge variant="success">Autosaved</Badge>
                 )}
                 {autosaveStatus === 'error' && (
-                  <Badge variant="danger">Save Error</Badge>
+                  <>
+                    <Badge variant="danger">Save Error</Badge>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        triggerAutosave(answers);
+                      }}
+                    >
+                      Retry Save
+                    </Button>
+                  </>
                 )}
                 {attempt.status === 'IN_PROGRESS' && (
                   <Badge variant="warning">

@@ -1,8 +1,14 @@
 import type { Role } from '@fun-code/contracts';
+import type { Response } from 'express';
+import { mkdtemp, rm } from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { FirestoreService } from '../../common/firestore/firestore.service';
+import { LocalStorageAdapter } from '../../common/ports/local-storage.adapter';
 import type { QueueService } from '../../queue/queue.service';
 import type { AuditLogService } from '../platform-ops/audit-log.service';
+import { CertificatesController } from './certificates.controller';
 import { CertificatesService } from './certificates.service';
 
 describe('CertificatesService', () => {
@@ -167,5 +173,87 @@ describe('CertificatesService', () => {
 
     const afterRevoke = await service.verifyCertificatePublic(cert.certificateId);
     expect(afterRevoke.status).toBe('REVOKED');
+  });
+
+  it('streams ACTIVE certificate PDF through CertificatesController + LocalStorageAdapter and rejects invalid paths', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'funcode-cert-test-'));
+    try {
+      const storage = new LocalStorageAdapter(tmpDir);
+      const certId = '11111111-2222-4333-8444-555555555555';
+      const tenantId = 'tenant-alpha';
+      const validKey = `certificates/${tenantId}/${certId}.pdf`;
+      const pdfBytes = Buffer.from('%PDF-1.4\n%real-test');
+      await storage.putObject({
+        key: validKey,
+        body: pdfBytes,
+        contentType: 'application/pdf',
+      });
+
+      const docs = new Map<string, Record<string, unknown>>([
+        [
+          certId,
+          {
+            id: certId,
+            certificateId: certId,
+            tenantId,
+            studentName: 'Adhiraj',
+            collegeName: 'FUN CODE Institute',
+            courseName: 'DSA Foundations',
+            issuedAt: '2026-12-26T00:00:00Z',
+            status: 'ACTIVE',
+            renderStatus: 'COMPLETED',
+            storageKey: validKey,
+          },
+        ],
+      ]);
+
+      const firestore = {
+        collection: () => ({
+          doc: (id: string) => ({
+            id,
+            get: vi.fn(() =>
+              Promise.resolve({
+                exists: docs.has(id),
+                id,
+                data: () => docs.get(id),
+              }),
+            ),
+          }),
+        }),
+      } as unknown as FirestoreService;
+
+      const audit = { record: vi.fn(() => Promise.resolve({})) } as unknown as AuditLogService;
+      const service = new CertificatesService(firestore, audit, undefined, storage);
+      const controller = new CertificatesController(service);
+
+      const headers = new Map<string, string>();
+      let sentBody: unknown;
+      const res = {
+        setHeader: (k: string, v: string) => {
+          headers.set(k, v);
+        },
+        send: (body: unknown) => {
+          sentBody = body;
+        },
+      } as unknown as Response;
+
+      await controller.downloadPublicPdf(certId, res);
+      expect(headers.get('Content-Type')).toBe('application/pdf');
+      expect(headers.get('Content-Disposition')).toBe(
+        `attachment; filename="certificate-${certId}.pdf"`,
+      );
+      expect(headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(Buffer.isBuffer(sentBody)).toBe(true);
+      expect((sentBody as Buffer).equals(pdfBytes)).toBe(true);
+
+      // Corrupt storageKey to another tenant -> must reject
+      docs.set(certId, {
+        ...docs.get(certId),
+        storageKey: `certificates/other-tenant/${certId}.pdf`,
+      });
+      await expect(controller.downloadPublicPdf(certId, res)).rejects.toThrow();
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
