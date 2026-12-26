@@ -136,4 +136,17 @@ describe('LearningPage', () => {
       expect(screen.getByText(/5 \/ 5/)).toBeTruthy();
     });
   });
+
+  it('does not trust client localStorage to restore or extend an assessment attempt on reload', () => {
+    // Recovery note: LearningPage no longer uses client localStorage for attempt
+    // state or expiry. Full browser-refresh recovery awaits a dedicated backend
+    // GET endpoint (e.g. GET /api/v1/assessment-attempts/:attemptId); until then
+    // active attempts live purely in memory synced via POST /attempts,
+    // PATCH /autosave, and POST /submit.
+    const { unmount } = render(<LearningPage assessmentId="assess-1" />);
+    unmount();
+
+    render(<LearningPage assessmentId="assess-1" />);
+    expect(screen.queryByText(/Active Timed Assessment/i)).toBeNull();
+  });
 });

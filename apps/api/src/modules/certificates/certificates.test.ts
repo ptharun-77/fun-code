@@ -85,7 +85,32 @@ describe('CertificatesService', () => {
     const failedVerify = await service.verifyCertificatePublic(cert.certificateId);
     expect(failedVerify.status).toBe('PENDING');
 
-    // Only ACTIVE + valid storageKey matching certificateId reports ACTIVE + safe downloadUrl
+    // Negative tests: reject wrong tenant, path traversal, wrong prefix, wrong extension, and substring spoofing
+    const invalidStorageKeys = [
+      `certificates/other-tenant/${cert.certificateId}.pdf`,
+      `certificates/tenant-1/../other-tenant/${cert.certificateId}.pdf`,
+      `other-prefix/tenant-1/${cert.certificateId}.pdf`,
+      `certificates/tenant-1/${cert.certificateId}.txt`,
+      `certificates/tenant-1/${cert.certificateId}-spoofed.pdf`,
+      `/certificates/tenant-1/${cert.certificateId}.pdf`,
+    ];
+    for (const badKey of invalidStorageKeys) {
+      docs.set(cert.certificateId, {
+        ...(docs.get(cert.certificateId) ?? {}),
+        status: 'ACTIVE',
+        renderStatus: 'COMPLETED',
+        storageKey: badKey,
+      });
+      const check = await service.verifyCertificatePublic(cert.certificateId);
+      expect(check.hasPdf).toBe(false);
+      expect(check.status).toBe('PENDING');
+      expect(check.downloadUrl).toBeUndefined();
+      await expect(
+        service.getPublicCertificatePdf(cert.certificateId),
+      ).rejects.toThrow();
+    }
+
+    // Only ACTIVE + exact tenant-scoped storageKey `certificates/{tenantId}/{certificateId}.pdf` reports ACTIVE
     docs.set(cert.certificateId, {
       ...(docs.get(cert.certificateId) ?? {}),
       status: 'ACTIVE',

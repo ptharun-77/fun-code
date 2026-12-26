@@ -254,6 +254,25 @@ export class CertificatesService {
     return { certificateId, status: 'REVOKED', revokedAt };
   }
 
+  private isValidCertificateStorageKey(
+    storageKey: string,
+    tenantId: string,
+    certificateId: string,
+  ): boolean {
+    if (
+      !storageKey ||
+      !tenantId ||
+      !certificateId ||
+      storageKey.includes('..') ||
+      storageKey.includes('\\') ||
+      tenantId.includes('/') ||
+      certificateId.includes('/')
+    ) {
+      return false;
+    }
+    return storageKey === `certificates/${tenantId}/${certificateId}.pdf`;
+  }
+
   async verifyCertificatePublic(
     certificateId: string,
   ): Promise<PublicCertificateVerification> {
@@ -278,11 +297,17 @@ export class CertificatesService {
     }
 
     const data = snap.data() ?? {};
+    const tenantId =
+      typeof data['tenantId'] === 'string' ? data['tenantId'] : '';
     const rawStatus = String(data['status'] ?? 'PENDING');
     const renderStatus = String(data['renderStatus'] ?? '');
     const storageKey =
       typeof data['storageKey'] === 'string' ? data['storageKey'] : '';
-    const hasPdf = storageKey.length > 0 && storageKey.includes(snap.id);
+    const hasPdf = this.isValidCertificateStorageKey(
+      storageKey,
+      tenantId,
+      snap.id,
+    );
     const expiresAt =
       typeof data['expiresAt'] === 'string' ? data['expiresAt'] : undefined;
 
@@ -361,9 +386,11 @@ export class CertificatesService {
     }
 
     const data = snap.data() ?? {};
+    const tenantId =
+      typeof data['tenantId'] === 'string' ? data['tenantId'] : '';
     const storageKey =
       typeof data['storageKey'] === 'string' ? data['storageKey'] : '';
-    if (!storageKey || !storageKey.includes(snap.id)) {
+    if (!this.isValidCertificateStorageKey(storageKey, tenantId, snap.id)) {
       throw new NotFoundException({
         code: 'CERTIFICATE_PDF_UNAVAILABLE',
         message: 'Certificate PDF reference is invalid',
