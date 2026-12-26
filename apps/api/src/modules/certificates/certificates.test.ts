@@ -36,7 +36,15 @@ describe('CertificatesService', () => {
       certificatesPdfQueue: { add: addJob },
     } as unknown as QueueService;
 
-    const service = new CertificatesService(firestore, audit, queue);
+    const storage = {
+      getObject: vi.fn(() => Promise.resolve(Buffer.from('%PDF-test'))),
+    };
+    const service = new CertificatesService(
+      firestore,
+      audit,
+      queue,
+      storage as unknown as import('../../common/ports/storage.port').StoragePort,
+    );
 
     const cert = await service.generateCertificate('tenant-1', {
       userId: 'private-uid-999',
@@ -48,17 +56,25 @@ describe('CertificatesService', () => {
     });
 
     expect(cert.status).toBe('PENDING');
+    expect(cert.verificationUrl).toBe(
+      `/certificates/verify/${cert.certificateId}`,
+    );
     expect(cert.certificateId).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
     );
     expect(addJob).toHaveBeenCalledTimes(1);
 
-    // Newly generated PENDING certificate MUST report PENDING (never ACTIVE)
+    // Newly generated PENDING certificate MUST report PENDING (never ACTIVE) and have no downloadUrl
     const pendingVerify = await service.verifyCertificatePublic(cert.certificateId);
     expect(pendingVerify.status).toBe('PENDING');
     expect(pendingVerify.hasPdf).toBe(false);
+    expect(pendingVerify.downloadUrl).toBeUndefined();
+    expect('storageKey' in pendingVerify).toBe(false);
     expect('userId' in pendingVerify).toBe(false);
     expect('score' in pendingVerify).toBe(false);
+    await expect(
+      service.getPublicCertificatePdf(cert.certificateId),
+    ).rejects.toThrow();
 
     // Failed PDF render MUST stay PENDING
     docs.set(cert.certificateId, {
@@ -69,7 +85,7 @@ describe('CertificatesService', () => {
     const failedVerify = await service.verifyCertificatePublic(cert.certificateId);
     expect(failedVerify.status).toBe('PENDING');
 
-    // Only ACTIVE + valid storageKey matching certificateId reports ACTIVE
+    // Only ACTIVE + valid storageKey matching certificateId reports ACTIVE + safe downloadUrl
     docs.set(cert.certificateId, {
       ...(docs.get(cert.certificateId) ?? {}),
       status: 'ACTIVE',
@@ -80,8 +96,19 @@ describe('CertificatesService', () => {
     expect(verified.studentName).toBe('Adhiraj');
     expect(verified.status).toBe('ACTIVE');
     expect(verified.hasPdf).toBe(true);
+    expect(verified.verificationUrl).toBe(
+      `/certificates/verify/${cert.certificateId}`,
+    );
+    expect(verified.downloadUrl).toBe(
+      `/api/v1/certificates/verify/${encodeURIComponent(cert.certificateId)}/pdf`,
+    );
+    expect('storageKey' in verified).toBe(false);
     expect('userId' in verified).toBe(false);
     expect('score' in verified).toBe(false);
+
+    const pdf = await service.getPublicCertificatePdf(cert.certificateId);
+    expect(pdf.buffer.toString()).toBe('%PDF-test');
+    expect(pdf.filename).toBe(`certificate-${cert.certificateId}.pdf`);
 
     // Invalid certificate ID rejected
     await expect(service.verifyCertificatePublic('bad/id')).rejects.toThrow();

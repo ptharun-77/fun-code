@@ -1,6 +1,7 @@
 import { Badge, Button, Card } from '@fun-code/ui';
 import { Award, Check, Copy, Eye, Save } from 'lucide-react';
-import { type ReactElement, useState } from 'react';
+import { type ReactElement, useEffect, useState } from 'react';
+import { getWebEnv } from '../../lib/env';
 
 const ELEMENT_TOGGLES = [
   'Background',
@@ -28,11 +29,25 @@ const TEMPLATE_VARIABLES = [
   '{{VERIFICATION_URL}}',
 ] as const;
 
+export interface CertificateTemplateSummary {
+  id: string;
+  name: string;
+  heading: string;
+  bodyText: string;
+  issuer: string;
+  signatureLabel: string;
+  enabledPlaceholders?: string[];
+}
+
 export interface CertificateBuilderPageProps {
+  tenantId?: string;
+  accessToken?: string;
   onSaveTemplate?: (enabledElements: Record<ElementToggleKey, boolean>) => Promise<void>;
 }
 
 export function CertificateBuilderPage({
+  tenantId,
+  accessToken,
   onSaveTemplate,
 }: CertificateBuilderPageProps = {}): ReactElement {
   const [enabled, setEnabled] = useState<Record<ElementToggleKey, boolean>>({
@@ -47,10 +62,63 @@ export function CertificateBuilderPage({
     'QR Code': true,
     Logo: true,
   });
+  const [templates, setTemplates] = useState<CertificateTemplateSummary[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
+  const [templateHeading, setTemplateHeading] = useState('Certificate of Achievement');
+  const [templateIssuer, setTemplateIssuer] = useState('FUN CODE');
+  const [templateSignature, setTemplateSignature] = useState('Program Director');
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [copiedVar, setCopiedVar] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<
     { type: 'saved' | 'demo' | 'error'; text: string } | null
   >(null);
+
+  useEffect(() => {
+    if (!tenantId || !accessToken) {
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoadingTemplates(true);
+
+    void fetch(`${getWebEnv().apiBaseUrl}/api/v1/certificate-templates`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'x-tenant-id': tenantId,
+      },
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`Failed to load templates (HTTP ${res.status}).`);
+        }
+        return (await res.json()) as CertificateTemplateSummary[];
+      })
+      .then((list) => {
+        setTemplates(list);
+      })
+      .catch(() => {
+        setTemplates([]);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoadingTemplates(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [tenantId, accessToken]);
+
+  function handleSelectTemplate(id: string): void {
+    setSelectedTemplateId(id);
+    const found = templates.find((t) => t.id === id);
+    if (!found) return;
+    setTemplateHeading(found.heading);
+    setTemplateIssuer(found.issuer);
+    setTemplateSignature(found.signatureLabel);
+  }
 
   function toggleElement(key: ElementToggleKey): void {
     setEnabled((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -63,7 +131,9 @@ export function CertificateBuilderPage({
       // ignore in headless/restricted contexts
     }
     setCopiedVar(variable);
-    window.setTimeout(() => { setCopiedVar(null); }, 1500);
+    window.setTimeout(() => {
+      setCopiedVar(null);
+    }, 1500);
   }
 
   async function handleSave(): Promise<void> {
@@ -95,19 +165,39 @@ export function CertificateBuilderPage({
               copy dynamic placeholders.
             </p>
           </div>
-          {saveStatus && (
-            <Badge
-              variant={
-                saveStatus.type === 'saved'
-                  ? 'success'
-                  : saveStatus.type === 'error'
-                    ? 'danger'
-                    : 'warning'
-              }
-            >
-              {saveStatus.text}
-            </Badge>
-          )}
+          <div className="flex items-center gap-2">
+            {loadingTemplates && <Badge variant="sky">Loading templates...</Badge>}
+            {templates.length > 0 && (
+              <select
+                aria-label="Load existing template"
+                value={selectedTemplateId}
+                onChange={(e) => {
+                  handleSelectTemplate(e.target.value);
+                }}
+                className="rounded-xl border border-fc-border bg-white px-3 py-1.5 text-xs text-slate-700"
+              >
+                <option value="">Load existing template...</option>
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {saveStatus && (
+              <Badge
+                variant={
+                  saveStatus.type === 'saved'
+                    ? 'success'
+                    : saveStatus.type === 'error'
+                      ? 'danger'
+                      : 'warning'
+                }
+              >
+                {saveStatus.text}
+              </Badge>
+            )}
+          </div>
         </header>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[240px_1fr_260px]">
@@ -124,7 +214,9 @@ export function CertificateBuilderPage({
                   <input
                     type="checkbox"
                     checked={enabled[key]}
-                    onChange={() => { toggleElement(key); }}
+                    onChange={() => {
+                      toggleElement(key);
+                    }}
                     aria-label={`Toggle ${key}`}
                   />
                 </label>
@@ -135,23 +227,23 @@ export function CertificateBuilderPage({
           {/* Center Live Interactive A4 Certificate Preview */}
           <Card className="flex items-center justify-center bg-fc-canvas p-6">
             <div
-              className={`relative aspect-[1.414/1] w-full max-w-2xl rounded-2xl border-4 border-fc-primary p-8 shadow-xl flex flex-col justify-between ${
+              className={`relative flex aspect-[1.414/1] w-full max-w-2xl flex-col justify-between rounded-2xl border-4 border-fc-primary p-8 shadow-xl ${
                 enabled.Background
                   ? 'bg-gradient-to-br from-white via-fc-canvas to-fc-primary-soft'
                   : 'bg-white'
               }`}
             >
-              <div className="text-center space-y-2">
+              <div className="space-y-2 text-center">
                 {enabled.Logo && (
                   <div className="inline-flex items-center gap-1.5 text-xs font-bold tracking-[0.2em] text-fc-primary">
                     <Award className="h-4 w-4" />
-                    FUN CODE
+                    {templateIssuer}
                   </div>
                 )}
 
                 {enabled.Heading && (
                   <h2 className="text-2xl font-extrabold text-slate-900 md:text-3xl">
-                    Certificate of Achievement
+                    {templateHeading}
                   </h2>
                 )}
 
@@ -190,7 +282,7 @@ export function CertificateBuilderPage({
                 <div className="space-y-1">
                   {enabled.Signature && (
                     <div className="w-36 border-t border-slate-400 pt-1 text-center text-[11px] font-semibold text-slate-600">
-                      Program Director
+                      {templateSignature}
                     </div>
                   )}
                   {enabled.Date && (
@@ -210,7 +302,7 @@ export function CertificateBuilderPage({
 
               {/* Cute Corner Mascot */}
               <div
-                className="pointer-events-none absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-amber-100 border border-amber-300"
+                className="pointer-events-none absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full border border-amber-300 bg-amber-100"
                 aria-hidden="true"
               >
                 <svg width="20" height="20" viewBox="0 0 32 32" fill="none">
@@ -238,7 +330,9 @@ export function CertificateBuilderPage({
                   <button
                     key={variable}
                     type="button"
-                    onClick={() => { copyVariable(variable); }}
+                    onClick={() => {
+                      copyVariable(variable);
+                    }}
                     className="flex w-full items-center justify-between rounded-lg border border-fc-border bg-fc-canvas px-3 py-2 font-mono text-[11px] text-fc-primary hover:bg-fc-primary-soft"
                   >
                     <span>{variable}</span>

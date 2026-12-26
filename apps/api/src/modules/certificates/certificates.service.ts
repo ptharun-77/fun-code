@@ -1,12 +1,17 @@
 import { Role } from '@fun-code/contracts';
 import {
   BadRequestException,
+  Inject,
   Injectable,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { FirestoreService } from '../../common/firestore/firestore.service';
+import {
+  STORAGE_PORT,
+  type StoragePort,
+} from '../../common/ports/storage.port';
 import type { VerifiedAuthContext } from '../../common/types/request-context';
 import { QueueService } from '../../queue/queue.service';
 import { AuditLogService } from '../platform-ops/audit-log.service';
@@ -60,6 +65,7 @@ export interface PublicCertificateVerification {
   status: 'PENDING' | 'ACTIVE' | 'REVOKED' | 'EXPIRED';
   verificationUrl: string;
   hasPdf: boolean;
+  downloadUrl?: string;
 }
 
 @Injectable()
@@ -68,6 +74,7 @@ export class CertificatesService {
     private readonly firestore: FirestoreService,
     private readonly auditLogService: AuditLogService,
     @Optional() private readonly queueService?: QueueService,
+    @Optional() @Inject(STORAGE_PORT) private readonly storagePort?: StoragePort,
   ) {}
 
   // --- Templates ---
@@ -151,7 +158,7 @@ export class CertificatesService {
     // Cryptographically random, non-guessable UUIDv4 certificateId
     const certificateId = randomUUID();
     const issuedAt = new Date().toISOString();
-    const verificationUrl = `/verify/${certificateId}`;
+    const verificationUrl = `/certificates/verify/${certificateId}`;
 
     const record: CertificateRecord = {
       id: certificateId,
@@ -297,7 +304,8 @@ export class CertificatesService {
       status = 'PENDING';
     }
 
-    // Return ONLY permitted public fields — never private student or tenant data
+    // Return ONLY permitted public fields — never private student, tenant, or storageKey paths
+    const verificationUrl = `/certificates/verify/${snap.id}`;
     return {
       certificateId: snap.id,
       studentName: String(data['studentName'] ?? data['recipientName'] ?? ''),
@@ -305,8 +313,68 @@ export class CertificatesService {
       courseName: String(data['courseName'] ?? data['title'] ?? ''),
       issuedAt: String(data['issuedAt'] ?? ''),
       status,
-      verificationUrl: String(data['verificationUrl'] ?? `/verify/${snap.id}`),
+      verificationUrl,
       hasPdf,
+      ...(status === 'ACTIVE' && hasPdf
+        ? {
+            downloadUrl: `/api/v1/certificates/verify/${encodeURIComponent(snap.id)}/pdf`,
+          }
+        : {}),
+    };
+  }
+
+  async getPublicCertificatePdf(
+    certificateId: string,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const trimmedId = certificateId.trim();
+    if (!trimmedId || trimmedId.includes('/') || trimmedId.length > 128) {
+      throw new BadRequestException({
+        code: 'INVALID_CERTIFICATE_ID',
+        message: 'Invalid certificate ID format',
+      });
+    }
+
+    const snap = await this.firestore
+      .collection('certificates')
+      .doc(trimmedId)
+      .get();
+    if (!snap.exists) {
+      throw new NotFoundException({
+        code: 'CERTIFICATE_NOT_FOUND',
+        message: `Certificate "${trimmedId}" not found`,
+      });
+    }
+
+    const verification = await this.verifyCertificatePublic(trimmedId);
+    if (verification.status !== 'ACTIVE' || !verification.hasPdf) {
+      throw new NotFoundException({
+        code: 'CERTIFICATE_PDF_UNAVAILABLE',
+        message: `Certificate PDF is not available for status "${verification.status}"`,
+      });
+    }
+
+    if (!this.storagePort) {
+      throw new NotFoundException({
+        code: 'STORAGE_UNAVAILABLE',
+        message: 'Certificate storage service is not configured',
+      });
+    }
+
+    const data = snap.data() ?? {};
+    const storageKey =
+      typeof data['storageKey'] === 'string' ? data['storageKey'] : '';
+    if (!storageKey || !storageKey.includes(snap.id)) {
+      throw new NotFoundException({
+        code: 'CERTIFICATE_PDF_UNAVAILABLE',
+        message: 'Certificate PDF reference is invalid',
+      });
+    }
+
+    const buffer = await this.storagePort.getObject(storageKey);
+    const safeFileId = snap.id.replace(/[^a-zA-Z0-9_-]/g, '');
+    return {
+      buffer,
+      filename: `certificate-${safeFileId}.pdf`,
     };
   }
 }

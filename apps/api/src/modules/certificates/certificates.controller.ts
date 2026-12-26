@@ -7,8 +7,10 @@ import {
   Patch,
   Post,
   Req,
+  Res,
   UnauthorizedException,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   ApiBearerAuth,
   ApiHeader,
@@ -158,6 +160,27 @@ export class CertificatesController {
     @Param('certificateId') certificateId: string,
   ): Promise<PublicCertificateVerification> {
     return this.certificatesService.verifyCertificatePublic(certificateId);
+  }
+
+  @Public()
+  @Get('certificates/verify/:certificateId/pdf')
+  @ApiOperation({
+    summary:
+      'PUBLIC certificate PDF download (only for ACTIVE issued certificates; never exposes storage paths)',
+  })
+  async downloadPublicPdf(
+    @Param('certificateId') certificateId: string,
+    @Res() response: Response,
+  ): Promise<void> {
+    const { buffer, filename } =
+      await this.certificatesService.getPublicCertificatePdf(certificateId);
+    response.setHeader('Content-Type', 'application/pdf');
+    response.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${filename}"`,
+    );
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.send(buffer);
   }
 
   private requireContext(request: AppRequest): {
