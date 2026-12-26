@@ -9,9 +9,15 @@ import {
 } from 'lucide-react';
 import { type ReactElement, useEffect, useState } from 'react';
 import {
+  autosaveAssessmentAttempt,
+  type ServerAssessmentAttempt,
+  startAssessmentAttempt,
+  submitAssessmentAttempt,
+} from './assessment.api';
+import {
+  type AssessmentRunnerQuestion,
   type AssignmentItem,
   type AssignmentStatus,
-  DEMO_ASSESSMENT_QUESTIONS,
   DEMO_ASSIGNMENTS,
   DEMO_STUDY_PLANS,
   type StudyPlanCardData,
@@ -27,94 +33,142 @@ const STATUS_BADGE_VARIANT: Record<
   Graded: 'success',
 };
 
-const ATTEMPT_STORAGE_PREFIX = 'funcode_assessment_attempt_';
-
-interface SavedAttemptState {
-  expiresAtMs: number;
-  answers: Record<string, string | number>;
-}
-
 export interface LearningPageProps {
   studyPlans?: readonly StudyPlanCardData[];
   assignments?: readonly AssignmentItem[];
   assessmentId?: string;
   assessmentDurationMinutes?: number;
+  assessmentQuestions?: readonly AssessmentRunnerQuestion[];
+  tenantId?: string;
+  accessToken?: string;
 }
 
 export function LearningPage({
   studyPlans = DEMO_STUDY_PLANS,
   assignments = DEMO_ASSIGNMENTS,
-  assessmentId = 'demo-15min-assessment',
+  assessmentId,
   assessmentDurationMinutes = 15,
+  assessmentQuestions = [],
+  tenantId,
+  accessToken,
 }: LearningPageProps): ReactElement {
   const [expandedCourseId, setExpandedCourseId] = useState<string | null>(
     studyPlans[0]?.id ?? null,
   );
   const [showPolicyModal, setShowPolicyModal] = useState(false);
-  const [attemptActive, setAttemptActive] = useState(false);
-  const [expiresAtMs, setExpiresAtMs] = useState<number | null>(null);
+  const [attempt, setAttempt] = useState<ServerAssessmentAttempt | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string | number>>({});
+  const [isStarting, setIsStarting] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [autosaveStatus, setAutosaveStatus] = useState<
+    'idle' | 'saving' | 'saved' | 'error'
+  >('idle');
+  const [assessmentError, setAssessmentError] = useState<string | null>(null);
 
-  const storageKey = `${ATTEMPT_STORAGE_PREFIX}${assessmentId}`;
+  const hasBackendAuth = Boolean(accessToken && tenantId && assessmentId);
+  const isDemoPlans = studyPlans === DEMO_STUDY_PLANS;
 
-  // Restore server-authoritative expiresAt & autosaved answers after browser refresh
+  // Countdown derives exclusively from server-returned `attempt.expiresAt`.
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      if (!raw) return;
-      const saved = JSON.parse(raw) as SavedAttemptState;
-      if (saved.expiresAtMs > Date.now()) {
-        setExpiresAtMs(saved.expiresAtMs);
-        setAnswers(saved.answers);
-        setAttemptActive(true);
-      }
-    } catch {
-      // ignore corrupted storage
-    }
-  }, [storageKey]);
-
-  useEffect(() => {
-    if (!attemptActive || !expiresAtMs) return;
+    if (!attempt || attempt.status !== 'IN_PROGRESS') return;
+    const expiresMs = Date.parse(attempt.expiresAt);
     const tick = (): void => {
       setRemainingSeconds(
-        Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000)),
+        Math.max(0, Math.floor((expiresMs - Date.now()) / 1000)),
       );
     };
     tick();
     const id = window.setInterval(tick, 1000);
-    return () => { window.clearInterval(id); };
-  }, [attemptActive, expiresAtMs]);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [attempt]);
 
-  function startAssessment(): void {
-    const nextExpires = Date.now() + assessmentDurationMinutes * 60_000;
-    const saved: SavedAttemptState = { expiresAtMs: nextExpires, answers: {} };
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(saved));
-    } catch {
-      // ignore unavailable storage
+  async function handleStartAssessment(): Promise<void> {
+    if (!accessToken || !tenantId || !assessmentId) {
+      setAssessmentError(
+        'Sign in with a valid tenant and assessment ID to start a server-authoritative attempt.',
+      );
+      setShowPolicyModal(false);
+      return;
     }
-    setExpiresAtMs(nextExpires);
-    setAnswers({});
-    setAttemptActive(true);
-    setShowPolicyModal(false);
+
+    setAssessmentError(null);
+    setIsStarting(true);
+    try {
+      const res = await startAssessmentAttempt({
+        assessmentId,
+        accessToken,
+        tenantId,
+      });
+      setAttempt(res.attempt);
+      setAnswers({});
+      setAutosaveStatus('idle');
+      setShowPolicyModal(false);
+    } catch (err) {
+      setAssessmentError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to start timed assessment.',
+      );
+      setShowPolicyModal(false);
+    } finally {
+      setIsStarting(false);
+    }
   }
 
-  function updateAnswer(questionId: string, value: string | number): void {
-    setAnswers((prev) => {
-      const next = { ...prev, [questionId]: value };
-      if (expiresAtMs) {
-        try {
-          window.localStorage.setItem(
-            storageKey,
-            JSON.stringify({ expiresAtMs, answers: next }),
-          );
-        } catch {
-          // ignore unavailable storage
-        }
-      }
-      return next;
-    });
+  function triggerAutosave(nextAnswers: Record<string, string | number>): void {
+    if (!attempt || !accessToken || !tenantId || attempt.status !== 'IN_PROGRESS') {
+      return;
+    }
+
+    setAutosaveStatus('saving');
+    setAssessmentError(null);
+    void autosaveAssessmentAttempt({
+      attemptId: attempt.id,
+      answers: nextAnswers,
+      accessToken,
+      tenantId,
+    })
+      .then(() => {
+        setAutosaveStatus('saved');
+      })
+      .catch((err: unknown) => {
+        setAutosaveStatus('error');
+        setAssessmentError(
+          err instanceof Error ? err.message : 'Autosave failed.',
+        );
+      });
+  }
+
+  function handleAnswerChange(
+    questionId: string,
+    value: string | number,
+  ): void {
+    const next = { ...answers, [questionId]: value };
+    setAnswers(next);
+    triggerAutosave(next);
+  }
+
+  async function handleSubmitAssessment(): Promise<void> {
+    if (!attempt || !accessToken || !tenantId) return;
+    setIsSubmitting(true);
+    setAssessmentError(null);
+    try {
+      const finalized = await submitAssessmentAttempt({
+        attemptId: attempt.id,
+        accessToken,
+        tenantId,
+      });
+      setAttempt(finalized);
+    } catch (err) {
+      setAssessmentError(
+        err instanceof Error ? err.message : 'Failed to submit assessment.',
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   const mm = String(Math.floor(remainingSeconds / 60)).padStart(2, '0');
@@ -134,15 +188,29 @@ export function LearningPage({
                 Curated tracks with progress tracking and structured modules.
               </p>
             </div>
-            <Button
-              variant="primary"
-              size="md"
-              onClick={() => { setShowPolicyModal(true); }}
-            >
-              <Clock className="h-4 w-4" />
-              Start Timed Assessment ({assessmentDurationMinutes} min)
-            </Button>
+            <div className="flex items-center gap-2">
+              {isDemoPlans && <Badge variant="warning">Demo Data</Badge>}
+              <Button
+                variant="primary"
+                size="md"
+                onClick={() => {
+                  setShowPolicyModal(true);
+                }}
+              >
+                <Clock className="h-4 w-4" />
+                Start Timed Assessment ({assessmentDurationMinutes} min)
+              </Button>
+            </div>
           </div>
+
+          {assessmentError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-fc-danger"
+            >
+              {assessmentError}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
             {studyPlans.map((plan) => {
@@ -159,7 +227,6 @@ export function LearningPage({
                     {plan.description}
                   </p>
 
-                  {/* Progress Bar */}
                   <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-fc-primary-soft">
                     <div
                       className="h-full rounded-full bg-fc-primary transition-all"
@@ -167,11 +234,11 @@ export function LearningPage({
                     />
                   </div>
 
-                  {/* Module Accordion */}
                   <button
                     type="button"
-                    onClick={() => { setExpandedCourseId(isExpanded ? null : plan.id); }
-                    }
+                    onClick={() => {
+                      setExpandedCourseId(isExpanded ? null : plan.id);
+                    }}
                     className="mt-4 flex items-center justify-between text-xs font-semibold text-fc-primary"
                   >
                     <span>
@@ -262,69 +329,134 @@ export function LearningPage({
           </div>
         </section>
 
-        {/* Active Timed Assessment Runner */}
-        {attemptActive && (
+        {/* Active / Submitted Timed Assessment Runner */}
+        {attempt && (
           <Card className="border-fc-primary p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-fc-border pb-3">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">
-                  Active Timed Assessment
+                  {attempt.status === 'IN_PROGRESS'
+                    ? 'Active Timed Assessment'
+                    : `Assessment ${attempt.status}`}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Demo preview — connect backend API for server-authoritative
-                  timer &amp; attempt persistence
+                  Attempt ID: {attempt.id} • Server expiry: {attempt.expiresAt}
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Refresh-recovery limitation: reloading clears local view state
+                  until GET /api/v1/assessment-attempts/:attemptId is added.
                 </p>
               </div>
-              <Badge variant="warning">
-                <Clock className="h-3.5 w-3.5" />
-                {mm}:{ss} remaining
-              </Badge>
+              <div className="flex items-center gap-2">
+                {autosaveStatus === 'saving' && (
+                  <Badge variant="sky">Saving...</Badge>
+                )}
+                {autosaveStatus === 'saved' && (
+                  <Badge variant="success">Autosaved</Badge>
+                )}
+                {autosaveStatus === 'error' && (
+                  <>
+                    <Badge variant="danger">Save Error</Badge>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        triggerAutosave(answers);
+                      }}
+                    >
+                      Retry Save
+                    </Button>
+                  </>
+                )}
+                {attempt.status === 'IN_PROGRESS' && (
+                  <Badge variant="warning">
+                    <Clock className="h-3.5 w-3.5" />
+                    {mm}:{ss} remaining
+                  </Badge>
+                )}
+              </div>
             </div>
 
-            <div className="space-y-4">
-              {DEMO_ASSESSMENT_QUESTIONS.map((q, idx) => (
-                <div
-                  key={q.questionId}
-                  className="rounded-xl border border-fc-border bg-fc-canvas p-4"
-                >
-                  <div className="mb-2 flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-700">
-                      Question {idx + 1}
-                    </span>
-                    <Badge variant="sky">{q.type}</Badge>
-                  </div>
-                  <p className="mb-3 text-sm text-slate-800">{q.prompt}</p>
+            {attempt.status !== 'IN_PROGRESS' ? (
+              <div className="space-y-2 rounded-xl border border-fc-border bg-fc-canvas p-4 text-sm text-slate-700">
+                <p>
+                  <strong>Objective Score:</strong> {attempt.objectiveScore} /{' '}
+                  {attempt.objectiveMaxScore}
+                </p>
+                <p>
+                  <strong>Manual Rubric Review Queued:</strong>{' '}
+                  {attempt.manualReviewQueued ? 'Yes' : 'No'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {assessmentQuestions.length === 0 ? (
+                  <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800">
+                    Assessment attempt started on server, but no question list
+                    was provided to the runner yet.
+                  </p>
+                ) : (
+                  assessmentQuestions.map((q, idx) => (
+                    <div
+                      key={q.questionId}
+                      className="rounded-xl border border-fc-border bg-fc-canvas p-4"
+                    >
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-700">
+                          Question {idx + 1}
+                        </span>
+                        <Badge variant="sky">{q.type}</Badge>
+                      </div>
+                      <p className="mb-3 text-sm text-slate-800">{q.prompt}</p>
 
-                  {q.type === 'MCQ' && q.options ? (
-                    <div className="space-y-1.5">
-                      {q.options.map((opt, optIdx) => (
-                        <label
-                          key={opt}
-                          className="flex cursor-pointer items-center gap-2 rounded-lg bg-white px-3 py-2 text-xs text-slate-700 border border-fc-border"
-                        >
-                          <input
-                            type="radio"
-                            name={q.questionId}
-                            checked={answers[q.questionId] === optIdx}
-                            onChange={() => { updateAnswer(q.questionId, optIdx); }}
-                          />
-                          {opt}
-                        </label>
-                      ))}
+                      {q.type === 'MCQ' && q.options ? (
+                        <div className="space-y-1.5">
+                          {q.options.map((opt, optIdx) => (
+                            <label
+                              key={opt}
+                              className="flex cursor-pointer items-center gap-2 rounded-lg border border-fc-border bg-white px-3 py-2 text-xs text-slate-700"
+                            >
+                              <input
+                                type="radio"
+                                name={q.questionId}
+                                checked={answers[q.questionId] === optIdx}
+                                onChange={() => {
+                                  handleAnswerChange(q.questionId, optIdx);
+                                }}
+                              />
+                              {opt}
+                            </label>
+                          ))}
+                        </div>
+                      ) : (
+                        <textarea
+                          rows={4}
+                          value={String(answers[q.questionId] ?? '')}
+                          onChange={(e) => {
+                            handleAnswerChange(q.questionId, e.target.value);
+                          }}
+                          placeholder="Write your solution here..."
+                          className="w-full rounded-xl border border-fc-border bg-white p-3 font-mono text-xs text-slate-800 focus:border-fc-primary focus:outline-none"
+                        />
+                      )}
                     </div>
-                  ) : (
-                    <textarea
-                      rows={4}
-                      value={String(answers[q.questionId] ?? '')}
-                      onChange={(e) => { updateAnswer(q.questionId, e.target.value); }
-                      }
-                      placeholder="Write your solution here..."
-                      className="w-full rounded-xl border border-fc-border bg-white p-3 font-mono text-xs text-slate-800 focus:border-fc-primary focus:outline-none"
-                    />
-                  )}
+                  ))
+                )}
+
+                <div className="flex justify-end pt-2">
+                  <Button
+                    variant="primary"
+                    size="md"
+                    disabled={isSubmitting}
+                    onClick={() => {
+                      void handleSubmitAssessment();
+                    }}
+                  >
+                    {isSubmitting ? 'Submitting...' : 'Submit Assessment'}
+                  </Button>
                 </div>
-              ))}
-            </div>
+              </div>
+            )}
           </Card>
         )}
 
@@ -336,7 +468,7 @@ export function LearningPage({
             aria-modal="true"
             aria-label="Transparent Assessment Policy Notice"
           >
-            <Card className="max-w-md w-full space-y-4 p-6">
+            <Card className="w-full max-w-md space-y-4 p-6">
               <div className="flex items-center gap-2 text-fc-primary">
                 <ShieldCheck className="h-6 w-6" />
                 <h2 className="text-lg font-bold text-slate-900">
@@ -346,8 +478,7 @@ export function LearningPage({
               <ul className="space-y-2 text-sm text-slate-600">
                 <li>
                   • <strong>Timer:</strong> {assessmentDurationMinutes} minutes
-                  (server-authoritative — refreshing recovers your remaining
-                  time).
+                  (server-authoritative — client clocks cannot extend it).
                 </li>
                 <li>
                   • <strong>AI Policy:</strong> Disabled during this live
@@ -359,20 +490,33 @@ export function LearningPage({
                   raw clipboard text, never auto-penalized).
                 </li>
               </ul>
+              {!hasBackendAuth && (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  Backend authentication and assessment ID are required to start
+                  a live server-authoritative attempt.
+                </p>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => { setShowPolicyModal(false); }}
+                  onClick={() => {
+                    setShowPolicyModal(false);
+                  }}
                 >
                   Cancel
                 </Button>
                 <Button
                   variant="primary"
                   size="sm"
-                  onClick={startAssessment}
+                  disabled={isStarting}
+                  onClick={() => {
+                    void handleStartAssessment();
+                  }}
                 >
-                  I Understand — Start Assessment
+                  {isStarting
+                    ? 'Starting...'
+                    : 'I Understand — Start Assessment'}
                 </Button>
               </div>
             </Card>

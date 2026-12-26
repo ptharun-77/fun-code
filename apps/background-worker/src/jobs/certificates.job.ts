@@ -49,7 +49,7 @@ async function tryRenderQrBuffer(verificationUrl: string): Promise<Buffer | null
 export async function renderStyledCertificatePdf(
   input: CertificateJobInput,
 ): Promise<Buffer> {
-  const verificationUrl = `${input.verificationBaseUrl ?? ''}/verify/${input.certificateId}`;
+  const verificationUrl = `${input.verificationBaseUrl ?? ''}/certificates/verify/${input.certificateId}`;
   const qrBuffer = await tryRenderQrBuffer(verificationUrl);
 
   return new Promise<Buffer>((resolve, reject) => {
@@ -186,7 +186,7 @@ export async function runCertificatesJob(
 ): Promise<CertificateJobOutput> {
   const certRef = deps.db.collection('certificates').doc(input.certificateId);
   const storageKey = `certificates/${input.tenantId}/${input.certificateId}.pdf`;
-  const verificationUrl = `/verify/${input.certificateId}`;
+  const verificationUrl = `/certificates/verify/${input.certificateId}`;
 
   try {
     const pdfBuffer = await renderStyledCertificatePdf(input);
