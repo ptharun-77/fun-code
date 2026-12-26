@@ -20,6 +20,7 @@ import { sanitizeOutputForStorage } from './sandbox/output-sanitizer.js';
 import type { SandboxExecutor } from './sandbox/sandbox.types.js';
 import { FairnessCoordinator } from './services/fairness-coordinator.js';
 import {
+  buildGrowthOutboxId,
   FirestoreJudgeRepository,
   type JudgeRepository,
 } from './services/firestore-judge.repository.js';
@@ -53,6 +54,13 @@ export interface JudgeProcessorDependencies {
   config: JudgeWorkerConfig;
 }
 
+class GrowthOutboxEnqueueError extends Error {
+  constructor(causeMessage: string) {
+    super(`Growth outbox enqueue failed after submission finalization: ${causeMessage}`);
+    this.name = 'GrowthOutboxEnqueueError';
+  }
+}
+
 export class JudgeProcessor {
   constructor(private readonly deps: JudgeProcessorDependencies) {}
 
@@ -78,6 +86,11 @@ export class JudgeProcessor {
     try {
       return await this.executeSubmission(payload);
     } catch (error: unknown) {
+      if (error instanceof GrowthOutboxEnqueueError) {
+        // Submission was already durably finalized and its growthEventsOutbox entry stays PENDING;
+        // do NOT overwrite the finalized verdict with SYSTEM_ERROR on final attempt.
+        throw error;
+      }
       const maxAttempts = job.opts.attempts ?? 1;
       const isFinalAttempt = job.attemptsMade + 1 >= maxAttempts;
       if (isFinalAttempt) {
@@ -104,6 +117,43 @@ export class JudgeProcessor {
     }
   }
 
+  private async publishGrowthEventDurably(
+    outboxId: string,
+    tenantId: string,
+    submissionId: string,
+    growthPayload: GrowthEventJobPayload,
+  ): Promise<void> {
+    try {
+      await this.deps.growthPublisher.enqueueGrowthEvent(growthPayload);
+    } catch (err: unknown) {
+      const errorMessage =
+        err instanceof Error ? err.message : 'Growth queue unavailable';
+      if (this.deps.repository.recordGrowthEventPublishError) {
+        try {
+          await this.deps.repository.recordGrowthEventPublishError({
+            outboxId,
+            errorMessage,
+          });
+        } catch {
+          // Keep outbox PENDING if updating failure metadata fails
+        }
+      }
+      throw new GrowthOutboxEnqueueError(errorMessage);
+    }
+
+    if (this.deps.repository.markGrowthEventPublished) {
+      try {
+        await this.deps.repository.markGrowthEventPublished({
+          outboxId,
+          tenantId,
+          submissionId,
+        });
+      } catch {
+        // Growth event is already enqueued in BullMQ with deterministic jobId & idempotencyKey
+      }
+    }
+  }
+
   private async executeSubmission(
     payload: JudgeSubmissionJobPayload,
   ): Promise<JudgeExecutionResult> {
@@ -113,6 +163,36 @@ export class JudgeProcessor {
       problemVersionId: payload.problemVersionId,
       testSuiteId: payload.testSuiteId,
     });
+
+    // Fast-path retries when submission was already finalized in Firestore,
+    // recovering any pending durable outbox without re-running user containers.
+    if (ctx.submission.status === SubmissionStatus.COMPLETED) {
+      const pendingOutbox = await this.deps.repository.getPendingGrowthOutbox?.(
+        payload.tenantId,
+        payload.submissionId,
+      );
+      let growthEventEnqueued = false;
+      if (pendingOutbox) {
+        await this.publishGrowthEventDurably(
+          pendingOutbox.outboxId,
+          payload.tenantId,
+          payload.submissionId,
+          pendingOutbox.payload,
+        );
+        growthEventEnqueued = true;
+      }
+      return {
+        submissionId: payload.submissionId,
+        tenantId: payload.tenantId,
+        status: SubmissionStatus.COMPLETED,
+        verdict: ctx.submission.verdict ?? Verdict.SYSTEM_ERROR,
+        runtimeMs: ctx.submission.executionTimeMs ?? 0,
+        memoryKb: ctx.submission.memoryUsedKb ?? 0,
+        passedCount: ctx.submission.passedTestCount,
+        totalCount: ctx.submission.totalTestCount,
+        growthEventEnqueued,
+      };
+    }
 
     const sourceCode = ctx.submission.sourceCode || payload.sourceCode;
     const timeLimitMs = Math.min(
@@ -332,35 +412,61 @@ export class JudgeProcessor {
       compileOutput,
       errorMessage,
       testcaseResults,
-    });
-
-    await this.deps.eventPublisher.publishStatus({
-      submissionId: payload.submissionId,
-      tenantId: payload.tenantId,
+      mode: payload.mode,
       userId: payload.userId,
-      status: SubmissionStatus.COMPLETED,
-      verdict: overallVerdict,
-      executionTimeMs: maxRuntimeMs,
-      memoryUsedKb: maxMemoryKb,
-      errorMessage,
-      updatedAt: persisted.completedAt,
+      problemId: payload.problemId,
+      problemVersionId: payload.problemVersionId,
+      languageId: payload.languageId,
     });
 
-    let growthEventEnqueued = false;
-    if (persisted.newlyFinalized) {
-      await this.deps.growthPublisher.enqueueGrowthEvent({
+    try {
+      await this.deps.eventPublisher.publishStatus({
         submissionId: payload.submissionId,
         tenantId: payload.tenantId,
         userId: payload.userId,
-        problemId: payload.problemId,
-        problemVersionId: payload.problemVersionId,
+        status: SubmissionStatus.COMPLETED,
         verdict: overallVerdict,
-        score,
-        passedCount,
-        totalCount,
-        completedAt: persisted.completedAt,
-        idempotencyKey: `growth-${payload.tenantId}-${payload.submissionId}`,
+        executionTimeMs: maxRuntimeMs,
+        memoryUsedKb: maxMemoryKb,
+        errorMessage,
+        updatedAt: persisted.completedAt,
       });
+    } catch {
+      // Realtime status notification is best-effort once the submission is persisted;
+      // do not block durable growth outbox delivery if Redis pub/sub briefly drops.
+    }
+
+    const growthOutboxId =
+      persisted.growthOutboxId ??
+      buildGrowthOutboxId(payload.tenantId, payload.submissionId);
+    const growthPayloadToPublish =
+      persisted.pendingGrowthEvent ??
+      (persisted.newlyFinalized && payload.mode === 'submit'
+        ? {
+            submissionId: payload.submissionId,
+            tenantId: payload.tenantId,
+            userId: payload.userId,
+            problemId: payload.problemId,
+            problemVersionId: payload.problemVersionId,
+            verdict: overallVerdict,
+            score,
+            passedCount,
+            totalCount,
+            completedAt: persisted.completedAt,
+            idempotencyKey: growthOutboxId,
+            eventType: 'submission.completed' as const,
+            language: payload.languageId,
+          }
+        : undefined);
+
+    let growthEventEnqueued = false;
+    if (growthPayloadToPublish) {
+      await this.publishGrowthEventDurably(
+        growthOutboxId,
+        payload.tenantId,
+        payload.submissionId,
+        growthPayloadToPublish,
+      );
       growthEventEnqueued = true;
     }
 
@@ -462,11 +568,33 @@ export function createJudgeWorkers(): JudgeWorkerHandle {
 
   const workers = [runWorker, submitWorker, submissionsWorker];
 
+  let outboxRelayInFlight = false;
+  let outboxRelayTimer: ReturnType<typeof setInterval> | null = null;
+  if (config.outboxRelayIntervalMs > 0) {
+    outboxRelayTimer = setInterval(() => {
+      if (outboxRelayInFlight) {
+        return;
+      }
+      outboxRelayInFlight = true;
+      void repository
+        .relayPendingGrowthOutbox(growthPublisher)
+        .catch(() => undefined)
+        .finally(() => {
+          outboxRelayInFlight = false;
+        });
+    }, config.outboxRelayIntervalMs);
+    outboxRelayTimer.unref();
+  }
+
   return {
     workers,
     growthQueue,
     connection,
     close: async () => {
+      if (outboxRelayTimer) {
+        clearInterval(outboxRelayTimer);
+        outboxRelayTimer = null;
+      }
       await Promise.all(workers.map((w) => w.close()));
       await growthQueue.close();
       if (connection.status !== 'end') {

@@ -55,7 +55,6 @@ export function formatBackendAuthError(error: AuthErrorState): string {
       return error.message || 'Unable to verify your workspace profile.';
   }
 }
-
 export function formatAccountStatusError(status: AccountStatus): {
   title: string;
   message: string;

@@ -59,6 +59,22 @@ service cloud.firestore {
     match /problems/{problemId} {
       allow read: if isAuthenticated() && isPublicPublishedProblemData(resource.data);
       allow write: if false;
+
+      // Public problem versions only when parent problem is public & published and version is PUBLISHED
+      match /versions/{versionId} {
+        allow read: if isAuthenticated() &&
+          exists(/databases/$(database)/documents/problems/$(problemId)) &&
+          isPublicPublishedProblemData(
+            get(/databases/$(database)/documents/problems/$(problemId)).data
+          ) &&
+          resource.data.status == 'PUBLISHED';
+        allow write: if false;
+      }
+
+      // STRICTLY SERVER-ONLY hidden/boundary/stress test suites + private editorial
+      match /testSuites/{suiteId} {
+        allow read, write: if false;
+      }
     }
 
     // Public problem statements/samples only when parent problem is public & published

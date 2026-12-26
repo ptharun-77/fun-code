@@ -7,4 +7,12 @@ describe('useAppStore', () => {
     useAppStore.getState().toggleSidebar();
     expect(useAppStore.getState().sidebarOpen).toBe(false);
   });
+
+  it('manages mobile navigation drawer state independently', () => {
+    expect(useAppStore.getState().mobileNavOpen).toBe(false);
+    useAppStore.getState().toggleMobileNav();
+    expect(useAppStore.getState().mobileNavOpen).toBe(true);
+    useAppStore.getState().closeMobileNav();
+    expect(useAppStore.getState().mobileNavOpen).toBe(false);
+  });
 });

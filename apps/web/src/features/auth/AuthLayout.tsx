@@ -1,7 +1,8 @@
-import { Badge, Card } from '@fun-code/ui';
+import { Badge, Card, ZazuCompanion } from '@fun-code/ui';
 import { ArrowLeft, Code2, ShieldCheck, Sparkles } from 'lucide-react';
 import type { ReactElement, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import '../public/astral-landing.css';
 
 export type AuthLayoutVariant = 'login' | 'signup' | 'provisioning' | 'invite';
 
@@ -50,18 +51,24 @@ export function AuthLayout({
 
   return (
     <div className="relative min-h-screen flex flex-col overflow-x-hidden bg-[#0E0A1F] text-[#F6F2FF]">
-      {/* Subtle atmospheric backdrop */}
-      <div
+      {/* Subtle full-bleed Astral Sanctum atmospheric backdrop */}
+      <img
+        src="/images/astral/env-sanctum-interior.jpg"
+        alt=""
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#0E0A1F] via-[#140E2C] to-[#1F1240]"
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-25"
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-28 left-1/4 h-80 w-80 rounded-full bg-violet-600/20 blur-3xl"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#0E0A1F]/95 via-[#140E2C]/88 to-[#1F1240]/92"
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute bottom-12 right-12 h-72 w-72 rounded-full bg-fuchsia-500/15 blur-3xl"
+        className="astral-glow-pulse pointer-events-none absolute -top-28 left-1/4 h-80 w-80 rounded-full bg-violet-600/20 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="astral-glow-pulse pointer-events-none absolute bottom-12 right-12 h-72 w-72 rounded-full bg-fuchsia-500/15 blur-3xl"
       />
 
       <header className="relative z-10 mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
@@ -88,8 +95,8 @@ export function AuthLayout({
 
       <main className="relative z-10 flex flex-1 items-center justify-center px-4 py-8 sm:px-6 sm:py-12">
         <div className="grid w-full max-w-5xl items-center gap-8 lg:grid-cols-12 lg:gap-12">
-          {/* Ornate Coding Universe Visual Panel (Desktop lg+) */}
-          <div className="hidden lg:col-span-6 lg:block">
+          {/* Ornate Astral Coding Universe Visual Panel (Desktop lg+) */}
+          <div className="astral-rise-in hidden lg:col-span-6 lg:block">
             <div className="relative rounded-2xl border-2 border-[#6B4FD1]/80 bg-[#171033]/90 p-3.5 shadow-[0_28px_70px_-20px_rgba(109,40,217,0.55)] backdrop-blur-md">
               <span
                 aria-hidden="true"
@@ -108,14 +115,30 @@ export function AuthLayout({
                 className="absolute -bottom-1.5 -right-1.5 h-3 w-3 rotate-45 bg-fuchsia-400"
               />
 
-              <div className="relative aspect-[16/11] overflow-hidden rounded-xl border border-white/15 bg-gradient-to-br from-[#140E2C] via-[#1C1240] to-[#0E0A1F] p-6 flex flex-col justify-between">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-violet-400/30 bg-violet-600/25 text-violet-200">
-                    <Code2 aria-hidden="true" className="h-5 w-5" />
-                  </span>
+              <div className="relative aspect-[16/11] overflow-hidden rounded-xl border border-white/15 bg-[#0E0A1F]">
+                <img
+                  src="/images/astral/env-sanctum-interior.jpg"
+                  alt="FUN CODE Astral Sanctum library-observatory"
+                  className="h-full w-full object-cover object-right"
+                />
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-gradient-to-t from-[#0E0A1F] via-[#0E0A1F]/25 to-transparent"
+                />
+                <div className="absolute bottom-2 left-4">
+                  <ZazuCompanion
+                    mood={variant === 'login' ? 'returning' : 'welcome'}
+                    surface="dark"
+                    size="md"
+                    showBubble={false}
+                    interactive={false}
+                    alt="Zazu standing inside the Astral Sanctum"
+                  />
+                </div>
+                <div className="absolute right-4 top-4">
                   <Badge
                     variant="indigo"
-                    className="border border-violet-300/35 bg-[#171033]/85 text-violet-100 backdrop-blur-sm"
+                    className="border-violet-300/35 bg-[#171033]/85 text-violet-100 backdrop-blur-sm"
                   >
                     <Sparkles
                       aria-hidden="true"
@@ -123,15 +146,6 @@ export function AuthLayout({
                     />
                     {portal.eyebrow}
                   </Badge>
-                </div>
-
-                <div className="space-y-2 rounded-xl border border-white/10 bg-[#0E0A1F]/70 p-4 backdrop-blur-sm">
-                  <p className="font-mono text-xs text-violet-300">
-                    {'// FUN CODE — Multi-tenant Coding Growth Platform'}
-                  </p>
-                  <p className="text-sm font-medium text-violet-100">
-                    Practice in isolated sandboxes, receive Socratic AI hints, and track verifiable skill growth.
-                  </p>
                 </div>
               </div>
 
@@ -149,7 +163,7 @@ export function AuthLayout({
           </div>
 
           {/* Focused Form Column ("Magical outside. Focused inside.") */}
-          <div className="mx-auto w-full max-w-md space-y-5 lg:col-span-6">
+          <div className="astral-rise-in astral-delay-1 mx-auto w-full max-w-md space-y-5 lg:col-span-6">
             <div className="space-y-1.5 text-center lg:text-left">
               <h1 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
                 {title}
@@ -157,7 +171,7 @@ export function AuthLayout({
               <p className="text-sm text-violet-200/85">{subtitle}</p>
             </div>
 
-            <Card className="border-violet-300/30 bg-fc-card p-6 text-slate-900 shadow-[0_28px_70px_-20px_rgba(109,40,217,0.55)] sm:p-8">
+            <Card className="border-violet-300/30 bg-fc-card p-6 text-fc-ink shadow-[0_28px_70px_-20px_rgba(109,40,217,0.55)] sm:p-8">
               {children}
             </Card>
 

@@ -12,6 +12,7 @@ import type {
 import type { Permission } from '../rbac/permissions';
 
 export const IS_PUBLIC_KEY = 'is_public_route';
+export const OPTIONAL_AUTH_KEY = 'is_optional_auth_route';
 export const ROLES_KEY = 'required_roles';
 export const PERMISSIONS_KEY = 'required_permissions';
 export const REQUIRE_TENANT_KEY = 'require_tenant_context';
@@ -19,6 +20,9 @@ export const ALLOW_GLOBAL_ROLES_KEY = 'allow_global_roles';
 
 export const Public = (): MethodDecorator & ClassDecorator =>
   SetMetadata(IS_PUBLIC_KEY, true);
+
+export const OptionalAuth = (): MethodDecorator & ClassDecorator =>
+  SetMetadata(OPTIONAL_AUTH_KEY, true);
 
 export const RequireRoles = (
   ...roles: Role[]

@@ -1,5 +1,5 @@
 import { AccountStatus } from '@fun-code/contracts';
-import { Button } from '@fun-code/ui';
+import { Button, Input } from '@fun-code/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   createUserWithEmailAndPassword,
@@ -27,7 +27,6 @@ import {
   formatBackendAuthError,
   formatFirebaseAuthError,
 } from './authErrors';
-import { AuthField } from './AuthField';
 import { AuthLayout } from './AuthLayout';
 
 const signUpSchema = z
@@ -143,20 +142,20 @@ export function SignupPage(): ReactElement {
           <div className="flex flex-wrap gap-2">
             <Button
               variant="secondary"
+              leftIcon={<RefreshCw className="h-4 w-4" />}
               onClick={() => {
                 void refreshProfile();
               }}
             >
-              <RefreshCw aria-hidden="true" className="h-4 w-4" />
               Retry profile sync
             </Button>
             <Button
               variant="ghost"
+              leftIcon={<LogOut className="h-4 w-4" />}
               onClick={() => {
                 void signOut();
               }}
             >
-              <LogOut aria-hidden="true" className="h-4 w-4" />
               Sign out
             </Button>
           </div>
@@ -192,10 +191,10 @@ export function SignupPage(): ReactElement {
                 className="mt-0.5 h-5 w-5 shrink-0 text-fc-success"
               />
               <div className="min-w-0 space-y-0.5 text-xs">
-                <p className="font-semibold text-slate-900">
+                <p className="font-semibold text-fc-ink">
                   1. Firebase identity verified
                 </p>
-                <p className="truncate text-slate-600">
+                <p className="truncate text-fc-ink-secondary">
                   Signed in as {firebaseUser.email ?? 'your account'}
                 </p>
               </div>
@@ -206,10 +205,10 @@ export function SignupPage(): ReactElement {
                 className="mt-0.5 h-4 w-4 shrink-0 text-fc-primary"
               />
               <div className="min-w-0 space-y-0.5 text-xs">
-                <p className="font-semibold text-slate-900">
+                <p className="font-semibold text-fc-ink">
                   2. Campus workspace profile sync
                 </p>
-                <p className="text-slate-600">
+                <p className="text-fc-ink-secondary">
                   Awaiting active FUN CODE profile provisioning from your institution.
                 </p>
               </div>
@@ -233,20 +232,20 @@ export function SignupPage(): ReactElement {
             <Button
               variant="primary"
               className="flex-1"
+              leftIcon={<RefreshCw className="h-4 w-4" />}
               onClick={() => {
                 void refreshProfile();
               }}
             >
-              <RefreshCw aria-hidden="true" className="h-4 w-4" />
               Check provisioning status
             </Button>
             <Button
               variant="secondary"
+              leftIcon={<LogOut className="h-4 w-4" />}
               onClick={() => {
                 void signOut();
               }}
             >
-              <LogOut aria-hidden="true" className="h-4 w-4" />
               Sign out
             </Button>
           </div>
@@ -289,7 +288,7 @@ export function SignupPage(): ReactElement {
         }}
         className="space-y-4"
       >
-        <AuthField
+        <Input
           label="Full name"
           type="text"
           autoComplete="name"
@@ -299,7 +298,7 @@ export function SignupPage(): ReactElement {
           {...register('displayName')}
         />
 
-        <AuthField
+        <Input
           label="Email address"
           type="email"
           autoComplete="email"
@@ -309,7 +308,7 @@ export function SignupPage(): ReactElement {
           {...register('email')}
         />
 
-        <AuthField
+        <Input
           label="Password"
           type={showPassword ? 'text' : 'password'}
           autoComplete="new-password"
@@ -324,7 +323,7 @@ export function SignupPage(): ReactElement {
                 setShowPassword((prev) => !prev);
               }}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fc-primary/40"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fc-ink-muted transition-colors hover:bg-fc-surface-hover hover:text-fc-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fc-primary/40"
             >
               {showPassword ? (
                 <EyeOff aria-hidden="true" className="h-4 w-4" />
@@ -336,7 +335,7 @@ export function SignupPage(): ReactElement {
           {...register('password')}
         />
 
-        <AuthField
+        <Input
           label="Confirm password"
           type={showPassword ? 'text' : 'password'}
           autoComplete="new-password"
@@ -349,13 +348,10 @@ export function SignupPage(): ReactElement {
         <Button
           type="submit"
           size="lg"
-          disabled={isSubmitting || (loading && firebaseUser !== null)}
-          aria-busy={isSubmitting || (loading && firebaseUser !== null) ? 'true' : undefined}
+          isLoading={isSubmitting || (loading && firebaseUser !== null)}
           className="w-full"
         >
-          {isSubmitting || (loading && firebaseUser !== null)
-            ? 'Creating account...'
-            : 'Create account'}
+          Create account
         </Button>
       </form>
     </AuthLayout>

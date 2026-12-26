@@ -9,6 +9,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import {
   analyticsAggregateJobSchema,
+  analyticsExportQuerySchema,
   certificatePdfJobSchema,
   createAiMessageSchema,
   createAssessmentSchema,
@@ -22,8 +23,11 @@ import {
   createUserSchema,
   cursorPaginationQuerySchema,
   emailNotificationJobSchema,
+  evaluateGrowthScoreSchema,
+  growthEventJobSchema,
   languageRuntimeConfigSchema,
   paginationQuerySchema,
+  recommendationOverrideSchema,
   rosterImportCsvRowSchema,
   rosterImportJobSchema,
   standardEventEnvelopeSchema,
@@ -341,6 +345,86 @@ describe('validation schemas', () => {
         correlationId: 'corr-8',
         idempotencyKey: 'idem-8',
         injectedAdminFlag: true,
+      }),
+    ).toThrow();
+  });
+
+  it('validates Stage 3 intelligence & analytics schemas and rejects invalid payloads', () => {
+    const evalInput = evaluateGrowthScoreSchema.parse({
+      components: {
+        problemSolving: 80,
+        skillMastery: 70,
+        difficultyProgression: 60,
+        consistency: 50,
+        contest: 40,
+        assessment: 90,
+        codeQuality: 100,
+      },
+      evidenceCount: 5,
+    });
+    expect(evalInput.evidenceCount).toBe(5);
+
+    expect(() =>
+      evaluateGrowthScoreSchema.parse({
+        components: {
+          problemSolving: 120,
+          skillMastery: 70,
+          difficultyProgression: 60,
+          consistency: 50,
+          contest: 40,
+          assessment: 90,
+          codeQuality: 100,
+        },
+      }),
+    ).toThrow();
+
+    const override = recommendationOverrideSchema.parse({
+      action: 'OVERRIDE',
+      reason: 'Focus on prerequisite graphs first',
+      targetSkillId: 'trees-graphs',
+      customTitle: 'Graph traversal practice',
+    });
+    expect(override.action).toBe('OVERRIDE');
+
+    expect(() =>
+      recommendationOverrideSchema.parse({
+        action: 'PIN',
+        reason: 'ok',
+      }),
+    ).toThrow();
+
+    expect(analyticsExportQuerySchema.parse({ format: 'csv' }).format).toBe('csv');
+    expect(() => analyticsExportQuerySchema.parse({ format: 'xlsx' })).toThrow();
+
+    const growthJob = growthEventJobSchema.parse({
+      submissionId: 'sub-1',
+      tenantId: 'mit',
+      userId: 'stu-1',
+      problemId: 'prob-1',
+      problemVersionId: 'v1',
+      verdict: Verdict.ACCEPTED,
+      score: 100,
+      passedCount: 4,
+      totalCount: 4,
+      completedAt: '2026-12-21T00:00:00.000Z',
+      idempotencyKey: 'idem-g-1',
+      eventType: 'submission.completed',
+    });
+    expect(growthJob.eventType).toBe('submission.completed');
+
+    expect(() =>
+      growthEventJobSchema.parse({
+        submissionId: 'sub-1',
+        tenantId: 'mit',
+        userId: 'stu-1',
+        problemId: 'prob-1',
+        problemVersionId: 'v1',
+        verdict: Verdict.ACCEPTED,
+        score: 150,
+        passedCount: 4,
+        totalCount: 4,
+        completedAt: '2026-12-21T00:00:00.000Z',
+        idempotencyKey: 'idem-g-1',
       }),
     ).toThrow();
   });

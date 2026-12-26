@@ -1,10 +1,13 @@
 import {
   AccountStatus,
   BackgroundJobType,
+  DifficultyLevel,
   QueueName,
   Role,
+  TenantStatus,
   Verdict,
 } from '@fun-code/contracts';
+import { growthEventJobSchema } from '@fun-code/validation';
 import type { Job, WorkerOptions } from 'bullmq';
 import * as admin from 'firebase-admin';
 import type { Redis } from 'ioredis';
@@ -56,7 +59,7 @@ vi.mock('bullmq', () => {
     constructor(
       public readonly name: string,
       public readonly opts: unknown,
-    ) {}
+    ) { }
   }
 
   return { Worker: MockWorker, Queue: MockQueue };
@@ -199,6 +202,7 @@ class InMemoryFirestore {
       doc: (id: string) => makeDocRef(`${colPath}/${id}`),
       where: (field: string, _op: string, value: unknown) =>
         makeQuery(colPath, [{ field, value }]),
+      get: () => makeQuery(colPath, []).get(),
     });
 
     return {
@@ -301,6 +305,7 @@ describe('background-worker Stage 2 queues, processors, idempotency & shutdown',
       QueueName.ANALYTICS_AGGREGATES,
       QueueName.USAGE_METERING,
       QueueName.EMAIL_NOTIFICATIONS,
+      QueueName.GROWTH_EVENTS,
       QueueName.BACKGROUND_JOBS,
     ]);
     for (const w of constructedWorkers) {
@@ -1417,8 +1422,11 @@ describe('background-worker Stage 2 queues, processors, idempotency & shutdown',
     expect(id1).not.toBe(id3);
     expect(id1).toMatch(/^email-[0-9a-f]{64}$/);
     expect(id1).not.toContain(':');
-
     const store = new InMemoryFirestore();
+    store.seed('tenants/t1', {
+      id: 't1',
+      status: 'ACTIVE',
+    });
     const mockRedis = {
       status: 'ready',
       quit: vi.fn().mockResolvedValue('OK'),
@@ -2509,5 +2517,267 @@ describe('background-worker Stage 2 queues, processors, idempotency & shutdown',
       process.env['FIRESTORE_EMULATOR_HOST'] = prevEmulator;
       vi.restoreAllMocks();
     }
+  });
+
+  it('processes producer-emitted QueueName.GROWTH_EVENTS jobs end-to-end into skill, student, and tenant snapshots without double-counting duplicates', async () => {
+    const store = new InMemoryFirestore();
+    store.seed('tenants/tenant-1', {
+      id: 'tenant-1',
+      name: 'Alpha Institute',
+      status: TenantStatus.ACTIVE,
+    });
+    store.seed('tenants/tenant-1/students/user-1', {
+      id: 'user-1',
+      userId: 'user-1',
+      status: AccountStatus.ACTIVE,
+      displayName: 'Nadia',
+      departmentId: 'dept-cs',
+      batchId: 'batch-2026',
+    });
+    store.seed('problems/prob-1', {
+      id: 'prob-1',
+      difficulty: DifficultyLevel.MEDIUM,
+      skills: ['trees-graphs'],
+    });
+
+    const mockRedis = {
+      status: 'ready',
+      quit: vi.fn().mockResolvedValue('OK'),
+    } as unknown as Redis;
+
+    const bundle = createBackgroundWorker({
+      config: {
+        ...getBackgroundWorkerConfig(),
+        concurrency: 2,
+        recoveryIntervalMs: 0,
+      },
+      connection: mockRedis,
+      getDb: () => store.asFirestore(),
+      storage: { putObject: vi.fn() },
+      email: { sendEmail: vi.fn(), close: vi.fn().mockResolvedValue(undefined) },
+    });
+
+    const growthWorker = constructedWorkers.find(
+      (w) => w.queueName === (QueueName.GROWTH_EVENTS as string),
+    );
+    expect(growthWorker).toBeDefined();
+
+    // Exact validated payload shape produced by judge-worker BullMqGrowthEventPublisher
+    const producedPayload = growthEventJobSchema.parse({
+      submissionId: 'sub-qual-1',
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+      problemId: 'prob-1',
+      problemVersionId: 'pv-1',
+      verdict: Verdict.ACCEPTED,
+      score: 100,
+      passedCount: 4,
+      totalCount: 4,
+      completedAt: new Date().toISOString(),
+      idempotencyKey: 'growth-tenant-1-sub-qual-1',
+      eventType: 'submission.completed',
+      language: 'python-3',
+    });
+
+    const job = {
+      id: 'growth-tenant-1-sub-qual-1',
+      data: producedPayload,
+      attemptsMade: 0,
+      opts: { attempts: 3 },
+    } as unknown as Job<unknown>;
+
+    const firstRes = (await growthWorker?.processor(job)) as {
+      deduplicated: boolean;
+      updatedSkillIds: string[];
+    };
+    expect(firstRes.deduplicated).toBe(false);
+    expect(firstRes.updatedSkillIds).toEqual(['trees-graphs']);
+
+    const skillSnap = store.docs.get(
+      'users/user-1/skillSnapshots/trees-graphs',
+    ) as Record<string, unknown>;
+    expect(skillSnap['solvedCount']).toBe(1);
+    expect(skillSnap['distinctMediumSolved']).toBe(1);
+
+    const studentSnap = store.docs.get(
+      'tenants/tenant-1/studentSnapshots/user-1',
+    ) as Record<string, unknown>;
+    expect(studentSnap['totalSubmissions']).toBe(1);
+    expect(studentSnap['acceptedSubmissions']).toBe(1);
+
+    const tenantOverview = store.docs.get(
+      'tenants/tenant-1/analyticsSnapshots/overview',
+    ) as Record<string, unknown>;
+    expect(tenantOverview['totalStudents']).toBe(1);
+    expect(tenantOverview['activeStudents']).toBe(1);
+    expect(tenantOverview['totalSubmissionsProcessed']).toBe(1);
+    expect(tenantOverview['acceptedSubmissionsProcessed']).toBe(1);
+
+    // Duplicate delivery of the exact same QueueName.GROWTH_EVENTS job must not double-count
+    const dupRes = (await growthWorker?.processor(job)) as {
+      deduplicated: boolean;
+    };
+    expect(dupRes.deduplicated).toBe(true);
+
+    const tenantAfterDup = store.docs.get(
+      'tenants/tenant-1/analyticsSnapshots/overview',
+    ) as Record<string, unknown>;
+    expect(tenantAfterDup['totalSubmissionsProcessed']).toBe(1);
+    expect(tenantAfterDup['acceptedSubmissionsProcessed']).toBe(1);
+
+    await bundle.close();
+  });
+
+  it('recovers pending growthEventsOutbox entries and expires stale activeStudents during scheduled recovery tick', async () => {
+    const store = new InMemoryFirestore();
+    store.seed('tenants/t-tick', {
+      id: 't-tick',
+      name: 'Tick College',
+      status: TenantStatus.ACTIVE,
+    });
+    store.seed('tenants/t-tick/students/stu-1', {
+      id: 'stu-1',
+      userId: 'stu-1',
+      status: AccountStatus.ACTIVE,
+      departmentId: 'cse',
+      batchId: 'b26',
+    });
+    store.seed('tenants/t-tick/students/stu-2', {
+      id: 'stu-2',
+      userId: 'stu-2',
+      status: AccountStatus.ACTIVE,
+      departmentId: 'cse',
+      batchId: 'b26',
+    });
+    store.seed('tenants/t-tick/analyticsSnapshots/overview', {
+      id: 'overview',
+      tenantId: 't-tick',
+      tenantName: 'Tick College',
+      totalStudents: 2,
+      activeStudents: 1,
+      totalSubmissionsProcessed: 1,
+      acceptedSubmissionsProcessed: 1,
+      departmentHeatmaps: {},
+      batchHeatmaps: {},
+      skillSummaryMap: {},
+      skillGapHeatmap: [],
+      weakSkills: [],
+      assignmentCompletion: {
+        completedCount: 0,
+        totalAssignedCount: 0,
+        completionRate: 0,
+      },
+      collegePerformanceIndex: {
+        version: '1.0.0',
+        normalizedScore: 70,
+        eligible: true,
+        minimumSampleSize: 1,
+        actualSampleSize: 1,
+        components: {
+          avgSkill: 70,
+          growth: 70,
+          courseCompletion: 0,
+          contest: 0,
+          assessment: 0,
+          participation: 50,
+          consistency: 70,
+        },
+        weights: {
+          avgSkill: 0.3,
+          growth: 0.2,
+          courseCompletion: 0.15,
+          contest: 0.1,
+          assessment: 0.1,
+          participation: 0.1,
+          consistency: 0.05,
+        },
+      },
+      _activeStudentLastSeenAt: {
+        'stu-stale-old': '2026-01-01T00:00:00.000Z',
+      },
+      _sums: {
+        avgSkillSum: 50,
+        growthSum: 50,
+        courseCompletionSum: 0,
+        contestSum: 0,
+        assessmentSum: 0,
+        consistencySum: 50,
+        trackedStudentCount: 1,
+      },
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    // Pending growthEventsOutbox entry left behind by judge-worker outage
+    store.seed('submissions/sub-recover-1', {
+      id: 'sub-recover-1',
+      tenantId: 't-tick',
+      status: 'COMPLETED',
+      growthEventEnqueued: false,
+    });
+    store.seed('growthEventsOutbox/growth-t-tick-sub-recover-1', {
+      id: 'growth-t-tick-sub-recover-1',
+      tenantId: 't-tick',
+      submissionId: 'sub-recover-1',
+      status: 'PENDING',
+      attempts: 1,
+      payload: {
+        submissionId: 'sub-recover-1',
+        tenantId: 't-tick',
+        userId: 'stu-1',
+        problemId: 'prob-rec-1',
+        problemVersionId: 'pv-1',
+        verdict: Verdict.ACCEPTED,
+        score: 100,
+        passedCount: 2,
+        totalCount: 2,
+        completedAt: new Date().toISOString(),
+        idempotencyKey: 'growth-t-tick-sub-recover-1',
+        eventType: 'submission.completed',
+        skillIds: ['arrays-hashing'],
+        difficulty: DifficultyLevel.EASY,
+      },
+    });
+
+    const mockRedis = {
+      status: 'ready',
+      quit: vi.fn().mockResolvedValue('OK'),
+    } as unknown as Redis;
+
+    const bundle = createBackgroundWorker({
+      config: {
+        ...getBackgroundWorkerConfig(),
+        concurrency: 1,
+        recoveryIntervalMs: 0,
+      },
+      connection: mockRedis,
+      getDb: () => store.asFirestore(),
+      storage: { putObject: vi.fn() },
+      email: { sendEmail: vi.fn(), close: vi.fn().mockResolvedValue(undefined) },
+    });
+
+    await bundle.runRecoveryTick();
+
+    expect(
+      store.docs.get('growthEventsOutbox/growth-t-tick-sub-recover-1')?.['status'],
+    ).toBe('COMPLETED');
+    expect(
+      store.docs.get('submissions/sub-recover-1')?.['growthEventEnqueued'],
+    ).toBe(true);
+
+    const overviewAfterTick = store.docs.get(
+      'tenants/t-tick/analyticsSnapshots/overview',
+    ) as Record<string, unknown>;
+    expect(overviewAfterTick['totalStudents']).toBe(2);
+    expect(overviewAfterTick['activeStudents']).toBe(1);
+    expect(
+      (
+        overviewAfterTick['_activeStudentLastSeenAt'] as Record<
+          string,
+          unknown
+        >
+      )['stu-stale-old'],
+    ).toBeUndefined();
+
+    await bundle.close();
   });
 });

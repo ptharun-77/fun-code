@@ -17,7 +17,9 @@
     "build": "pnpm -r build",
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter \"./packages/*\" build && pnpm -r test"
+    "test": "pnpm --filter \"./packages/*\" build && pnpm -r test",
+    "find:sources": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/find-sources.ps1",
+    "seed:problems": "pnpm --filter @fun-code/api exec tsx ../../scripts/seed-problems.ts"
   },
   "devDependencies": {
     "eslint": "^9.22.0",

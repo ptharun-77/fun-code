@@ -20,11 +20,16 @@ export const certificatePdfJobSchema = z
 
 export const rosterImportCsvRowSchema = z
   .object({
+    registerNo: z.string().trim().min(1).max(64).optional(),
     email: z.string().trim().email(),
     displayName: z.string().trim().min(1).max(160),
     role: z.nativeEnum(Role),
     department: z.string().trim().min(1).max(120).optional(),
+    program: z.string().trim().min(1).max(120).optional(),
+    academicYear: z.string().trim().min(1).max(64).optional(),
+    campus: z.string().trim().min(1).max(120).optional(),
     batch: z.string().trim().min(1).max(64).optional(),
+    section: z.string().trim().min(1).max(64).optional(),
   })
   .strict();
 
@@ -33,8 +38,15 @@ export const rosterImportJobSchema = z
     importId: nonEmptyStringSchema,
     tenantId: nonEmptyStringSchema,
     actorId: nonEmptyStringSchema,
-    csvContent: z.string().trim().min(1).max(2_000_000),
+    actorRole: z.nativeEnum(Role).optional(),
+    csvContent: z.string().trim().min(1).max(5_242_880),
+    fileName: z.string().trim().min(1).max(255).optional(),
+    mimeType: z.string().trim().min(1).max(120).optional(),
     defaultRole: z.nativeEnum(Role).optional(),
+    defaultBatchId: nonEmptyStringSchema.optional(),
+    defaultSectionId: nonEmptyStringSchema.optional(),
+    batchSize: z.number().int().min(1).max(500).optional(),
+    activeUsersLimit: z.number().int().positive().optional(),
     sendInvitationEmails: z.boolean().default(true),
     correlationId: nonEmptyStringSchema,
     idempotencyKey: nonEmptyStringSchema,
