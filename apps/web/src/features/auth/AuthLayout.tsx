@@ -4,7 +4,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import '../public/astral-landing.css';
 
-export type AuthLayoutVariant = 'login' | 'signup' | 'provisioning';
+export type AuthLayoutVariant = 'login' | 'signup' | 'provisioning' | 'invite';
 
 export interface AuthLayoutProps {
   title: string;
@@ -32,6 +32,11 @@ const VARIANT_COPY: Record<
     eyebrow: 'Workspace Activation',
     heading: 'Preparing your workspace',
     caption: 'Your identity is verified while your campus profile syncs.',
+  },
+  invite: {
+    eyebrow: 'Cohort Invitation',
+    heading: 'Join your institution',
+    caption: 'Verify your identity to activate your campus membership.',
   },
 };
 

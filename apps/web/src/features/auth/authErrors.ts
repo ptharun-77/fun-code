@@ -1,3 +1,4 @@
+import { AccountStatus } from '@fun-code/contracts';
 import { FirebaseError } from 'firebase/app';
 import type { AuthErrorState } from '../../contexts/AuthContext';
 
@@ -15,6 +16,14 @@ const FIREBASE_ERROR_MESSAGES: Record<string, string> = {
     'Network error. Check your connection and try again.',
   'auth/operation-not-allowed':
     'Email/password authentication is currently disabled.',
+  'auth/popup-closed-by-user':
+    'Google sign-in was closed before completing. Please try again.',
+  'auth/popup-blocked':
+    'Your browser blocked the sign-in popup. Allow popups for this site and try again.',
+  'auth/cancelled-popup-request':
+    'Google sign-in was cancelled because another sign-in request started.',
+  'auth/account-exists-with-different-credential':
+    'An account already exists with this email using a different sign-in method.',
 };
 
 export function formatFirebaseAuthError(error: unknown): string {
@@ -44,5 +53,42 @@ export function formatBackendAuthError(error: AuthErrorState): string {
       return 'Unable to reach the FUN CODE API to load your profile. Check your connection and retry.';
     default:
       return error.message || 'Unable to verify your workspace profile.';
+  }
+}
+export function formatAccountStatusError(status: AccountStatus): {
+  title: string;
+  message: string;
+} {
+  switch (status) {
+    case AccountStatus.SUSPENDED:
+      return {
+        title: 'Account suspended',
+        message:
+          'Your FUN CODE account is currently suspended. Contact your institution administrator for assistance.',
+      };
+    case AccountStatus.LOCKED:
+      return {
+        title: 'Account locked',
+        message:
+          'Your FUN CODE account is temporarily locked. Contact your institution administrator or support to restore access.',
+      };
+    case AccountStatus.INVITED:
+      return {
+        title: 'Invitation pending activation',
+        message:
+          'Your FUN CODE account is still in invited status and has not been activated yet.',
+      };
+    case AccountStatus.DELETED:
+      return {
+        title: 'Account unavailable',
+        message:
+          'This FUN CODE account is no longer active. Contact your administrator if you believe this is an error.',
+      };
+    default:
+      return {
+        title: 'Workspace access restricted',
+        message:
+          'Your FUN CODE account does not currently have active workspace access.',
+      };
   }
 }

@@ -3,8 +3,10 @@ import { Button, Input } from '@fun-code/ui';
 import { type SignInInput, signInSchema } from '@fun-code/validation';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
+  GoogleAuthProvider,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithPopup,
 } from 'firebase/auth';
 import {
   AlertCircle,
@@ -21,7 +23,11 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { getFirebaseAuth } from '../../lib/firebase';
-import { formatBackendAuthError, formatFirebaseAuthError } from './authErrors';
+import {
+  formatAccountStatusError,
+  formatBackendAuthError,
+  formatFirebaseAuthError,
+} from './authErrors';
 import { AuthLayout } from './AuthLayout';
 
 interface LocationState {
@@ -42,6 +48,7 @@ export function LoginPage(): ReactElement {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [resetSent, setResetSent] = useState(false);
   const [resetLoading, setResetLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
 
   const {
     register,
@@ -109,8 +116,31 @@ export function LoginPage(): ReactElement {
     }
   };
 
+  const handleGoogleSignIn = async (): Promise<void> => {
+    setSubmitError(null);
+    setResetSent(false);
+    setGoogleLoading(true);
+    try {
+      const auth = getFirebaseAuth();
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      await signInWithPopup(auth, provider);
+    } catch (err: unknown) {
+      setSubmitError(formatFirebaseAuthError(err));
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
   const hasBackendProfileBlock =
     !loading && firebaseUser !== null && user === null && authError !== null;
+  const inactiveAccountNotice =
+    !loading &&
+    firebaseUser !== null &&
+    user !== null &&
+    user.status !== AccountStatus.ACTIVE
+      ? formatAccountStatusError(user.status)
+      : null;
 
   return (
     <AuthLayout
@@ -139,6 +169,43 @@ export function LoginPage(): ReactElement {
             <div className="space-y-1">
               <p className="font-semibold">Workspace profile verification pending</p>
               <p>{formatBackendAuthError(authError)}</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
+              onClick={() => {
+                void refreshProfile();
+              }}
+            >
+              Retry profile sync
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              leftIcon={<LogOut className="h-3.5 w-3.5" />}
+              onClick={() => {
+                void signOut();
+              }}
+            >
+              Sign out
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {inactiveAccountNotice ? (
+        <div
+          role="alert"
+          className="mb-5 space-y-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-900"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-fc-danger" />
+            <div className="space-y-1">
+              <p className="font-semibold">{inactiveAccountNotice.title}</p>
+              <p>{inactiveAccountNotice.message}</p>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -231,7 +298,12 @@ export function LoginPage(): ReactElement {
           <div className="flex justify-end">
             <button
               type="button"
-              disabled={resetLoading}
+              disabled={
+                resetLoading ||
+                isSubmitting ||
+                googleLoading ||
+                (loading && firebaseUser !== null)
+              }
               onClick={() => {
                 void handlePasswordReset();
               }}
@@ -245,10 +317,57 @@ export function LoginPage(): ReactElement {
         <Button
           type="submit"
           size="lg"
+          disabled={googleLoading}
           isLoading={isSubmitting || (loading && firebaseUser !== null)}
           className="w-full"
         >
           Sign in
+        </Button>
+
+        <div className="relative flex items-center py-1">
+          <div className="flex-grow border-t border-fc-border" />
+          <span className="mx-3 shrink-0 text-xs font-medium text-fc-ink-muted">
+            or continue with
+          </span>
+          <div className="flex-grow border-t border-fc-border" />
+        </div>
+
+        <Button
+          type="button"
+          variant="secondary"
+          size="lg"
+          disabled={isSubmitting || (loading && firebaseUser !== null)}
+          isLoading={googleLoading}
+          onClick={() => {
+            void handleGoogleSignIn();
+          }}
+          leftIcon={
+            <svg
+              aria-hidden="true"
+              className="h-4 w-4"
+              viewBox="0 0 24 24"
+            >
+              <path
+                fill="#4285F4"
+                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+              />
+            </svg>
+          }
+          className="w-full"
+        >
+          Continue with Google
         </Button>
       </form>
     </AuthLayout>
