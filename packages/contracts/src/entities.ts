@@ -487,6 +487,12 @@ export interface StudentCsvPreviewReport {
   duplicateEmails: CsvPreviewRowIssue[];
   duplicateRegisterNos: CsvPreviewRowIssue[];
   malformedRows: CsvPreviewRowIssue[];
+  appliedOptions?: {
+    defaultBatchId?: string;
+    defaultSectionId?: string;
+    sendInvitationEmails: boolean;
+  };
+  contentSha256?: string;
   quota: {
     activeUsersCurrent: number;
     activeUsersLimit: number;

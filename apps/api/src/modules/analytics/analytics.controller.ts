@@ -126,6 +126,43 @@ export class AnalyticsController {
     return this.analyticsService.getPlatformOverview();
   }
 
+  @Get('platform/export')
+  @RequireRoles(Role.SUPER_ADMIN, Role.PLATFORM_ADMIN)
+  @RequirePermissions(
+    Permission.TENANTS_LIST,
+    Permission.AUDIT_LOGS_READ_GLOBAL,
+  )
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @ApiOperation({
+    summary:
+      'Export materialized global platform analytics CSV (Super/Platform Admin only, audited)',
+  })
+  async exportPlatformAnalytics(
+    @Req() request: AppRequest,
+    @Query(new ZodValidationPipe(analyticsExportQuerySchema))
+    _query: AnalyticsExportQueryInput,
+    @Res({ passthrough: true }) response?: Response,
+  ): Promise<string> {
+    if (!request.auth || !request.auth.globalRole) {
+      throw new UnauthorizedException({
+        code: 'GLOBAL_ADMIN_REQUIRED',
+        message: 'Verified global administrator role is required',
+      });
+    }
+    response?.setHeader(
+      'Content-Disposition',
+      'attachment; filename="platform-analytics.csv"',
+    );
+    return this.analyticsService.exportPlatformAnalyticsCsv(
+      request.auth.uid,
+      request.auth.globalRole,
+      {
+        ipAddress: request.ip,
+        userAgent: request.header('user-agent'),
+      },
+    );
+  }
+
   @Get('tenants/:tenantId/export')
   @RequireTenant()
   @AllowGlobalRoles(Role.SUPER_ADMIN, Role.PLATFORM_ADMIN)
@@ -172,12 +209,12 @@ function requireAnalyticsActor(request: AppRequest): {
       message: 'Authenticated user context is required',
     });
   }
-  const actorRole = request.tenantContext?.role ?? request.auth.globalRole;
+  const actorRole = request.tenantContext?.role;
   const tenantId = request.tenantContext?.tenantId.trim() ?? '';
   if (!actorRole || !tenantId) {
     throw new UnauthorizedException({
       code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Verified caller role and tenant context are required',
+      message: 'Verified tenant role and tenant context are required',
     });
   }
   return {

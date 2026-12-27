@@ -1,12 +1,13 @@
+import 'reflect-metadata';
 import { AccountStatus, Role, TenantStatus } from '@fun-code/contracts';
 import { BadRequestException, HttpException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
-import type { FirestoreService } from '../../common/firestore/firestore.service';
+import { FirestoreService } from '../../common/firestore/firestore.service';
 import type { EmailPort } from '../../common/ports/email.port';
 import { getCurrentUsagePeriodKey } from '../../config/plan-quotas';
-import type { AuditLogService } from '../platform-ops/audit-log.service';
+import { AuditLogService } from '../platform-ops/audit-log.service';
 import { TenantQuotaService } from './tenant-quota.service';
-import type { TenantsRepository } from './tenants.repository';
+import { TenantsRepository } from './tenants.repository';
 import { TenantsService } from './tenants.service';
 
 describe('TenantsService & TenantQuotaService', () => {
@@ -236,4 +237,118 @@ describe('TenantsService & TenantQuotaService', () => {
     expect(membershipWrites).toHaveLength(1);
     expect(sendEmailMock).toHaveBeenCalledTimes(1);
   });
+
+  it('allows PLATFORM_ADMIN to suspend, inspect usage, and restore a suspended tenant over HTTP while keeping suspended tenants blocked for tenant users', async () => {
+    const { Module } = await import('@nestjs/common');
+    const { APP_GUARD, NestFactory, Reflector } = await import('@nestjs/core');
+    const admin = await import('firebase-admin');
+    const { FirebaseAuthGuard } = await import('../identity-auth/guards/firebase-auth.guard');
+    const { TenantRbacGuard } = await import('../identity-auth/guards/tenant-rbac.guard');
+    const { TenantsController } = await import('./tenants.controller');
+
+    const docs = new Map<string, Map<string, Record<string, unknown>>>([
+      ['tenants', new Map([['t1', { id: 't1', name: 'College One', slug: 't1', status: TenantStatus.ACTIVE, plan: 'spark-free', settings: {}, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }]])],
+      ['users', new Map([
+        ['padmin-1', { id: 'padmin-1', email: 'pa@io', displayName: 'PA', status: AccountStatus.ACTIVE, globalRole: Role.PLATFORM_ADMIN }],
+        ['cadmin-1', { id: 'cadmin-1', email: 'ca@t1', displayName: 'CA', status: AccountStatus.ACTIVE }],
+      ])],
+      ['tenants/t1/memberships', new Map([['cadmin-1', { id: 'cadmin-1', tenantId: 't1', userId: 'cadmin-1', role: Role.COLLEGE_ADMIN, status: AccountStatus.ACTIVE }]])],
+    ]);
+
+    const fsService = {
+      serverTimestamp: () => '2026-12-27T00:00:00.000Z',
+      normalizeTimestamp: (v: unknown) => (typeof v === 'string' ? v : '2026-12-27T00:00:00.000Z'),
+      collection: (name: string) => {
+        const makeCol = (colPath: string) => ({
+          doc: (id: string) => ({
+            id,
+            collection: (sub: string) => makeCol(`${colPath}/${id}/${sub}`),
+            get: () => {
+              const m = docs.get(colPath);
+              return Promise.resolve({ exists: Boolean(m?.has(id)), id, data: () => m?.get(id) });
+            },
+          }),
+        });
+        return makeCol(name);
+      },
+    } as unknown as FirestoreService;
+
+    const tenantsRepo = {
+      findById: vi.fn((id: string) => Promise.resolve(docs.get('tenants')?.get(id) ?? null)),
+      update: vi.fn((id: string, patch: { status?: TenantStatus }) => {
+        const prev = docs.get('tenants')?.get(id);
+        const next = { ...(prev ?? {}), ...patch };
+        docs.get('tenants')?.set(id, next);
+        return Promise.resolve(next);
+      }),
+    } as unknown as TenantsRepository;
+    const quotaService = new TenantQuotaService(fsService);
+    const auditLogService = { record: vi.fn().mockResolvedValue({ id: 'aud-t-1' }), recordEmergencyAccess: vi.fn() } as unknown as AuditLogService;
+    const service = new TenantsService(tenantsRepo, quotaService, fsService, auditLogService, {} as unknown as EmailPort);
+    const reflector = new Reflector();
+    const firebaseAdminMock = { getApp: () => ({ name: '[DEFAULT]' }) } as unknown as import('../../firebase/firebase-admin.service').FirebaseAdminService;
+
+    vi.spyOn(admin, 'auth').mockReturnValue({
+      verifyIdToken: vi.fn((token: string) => Promise.resolve({ uid: token.replace(/-jwt$/, '') })),
+    } as unknown as import('firebase-admin').auth.Auth);
+
+    @Module({
+      controllers: [TenantsController],
+      providers: [
+        { provide: TenantsService, useValue: service },
+        { provide: TenantsController, useFactory: () => new TenantsController(service) },
+        { provide: Reflector, useValue: reflector },
+        { provide: FirestoreService, useValue: fsService },
+        { provide: AuditLogService, useValue: auditLogService },
+        { provide: TenantQuotaService, useValue: quotaService },
+        { provide: TenantsRepository, useValue: tenantsRepo },
+        { provide: (await import('../../firebase/firebase-admin.service')).FirebaseAdminService, useValue: firebaseAdminMock },
+        { provide: APP_GUARD, useFactory: () => new FirebaseAuthGuard(reflector, firebaseAdminMock, fsService) },
+        { provide: APP_GUARD, useFactory: () => new TenantRbacGuard(reflector, fsService, auditLogService) },
+      ],
+    })
+    class TestTenantsHttpModule {}
+
+    const app = await NestFactory.create(TestTenantsHttpModule);
+    app.useLogger(false);
+    app.setGlobalPrefix('api/v1');
+    await app.listen(0);
+
+    try {
+      const port = (app.getHttpServer() as { address: () => { port: number } }).address().port;
+      const baseUrl = `http://127.0.0.1:${port}`;
+
+      // Suspend as PLATFORM_ADMIN -> 200
+      const suspRes = await fetch(`${baseUrl}/api/v1/tenants/t1/status`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer padmin-1-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: TenantStatus.SUSPENDED, reason: 'Billing hold review' }),
+      });
+      expect(suspRes.status).toBe(200);
+
+      // College Admin is blocked on suspended tenant -> 403 TENANT_SUSPENDED
+      const cadminBlocked = await fetch(`${baseUrl}/api/v1/tenants/t1/usage`, {
+        headers: { Authorization: 'Bearer cadmin-1-jwt' },
+      });
+      expect(cadminBlocked.status).toBe(403);
+
+      // Platform Admin can STILL inspect usage & restore suspended tenant -> 200
+      const padminUsage = await fetch(`${baseUrl}/api/v1/tenants/t1/usage`, {
+        headers: { Authorization: 'Bearer padmin-1-jwt' },
+      });
+      expect(padminUsage.status).toBe(200);
+
+      const restoreRes = await fetch(`${baseUrl}/api/v1/tenants/t1/status`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer padmin-1-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: TenantStatus.ACTIVE, reason: 'Billing cleared and restored' }),
+      });
+      expect(restoreRes.status).toBe(200);
+      const restoreJson = (await restoreRes.json()) as { status: TenantStatus };
+      expect(restoreJson.status).toBe(TenantStatus.ACTIVE);
+    } finally {
+      await app.close();
+      vi.restoreAllMocks();
+    }
+  }, 30_000);
 });

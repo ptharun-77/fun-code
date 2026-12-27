@@ -1,20 +1,32 @@
-import type { AuditLog } from '@fun-code/contracts';
+import { type AuditLog, Role } from '@fun-code/contracts';
 import { Badge, Button, Card } from '@fun-code/ui';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, Download, RotateCcw, Search } from 'lucide-react';
+import {
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  RotateCcw,
+  Search,
+} from 'lucide-react';
 import { type ReactElement, useMemo, useState } from 'react';
 import { AppShell } from '../../components/AppShell';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import { isGlobalAdminRole, resolveActiveTenantId } from '../../lib/apiClient';
+import {
+  isGlobalAdminRole,
+  resolveActiveTenantIdForRoles,
+} from '../../lib/apiClient';
 import { downloadCsvFile, rowsToCsv } from '../../lib/csv';
-import { listAuditLogs, SAMPLE_AUDIT_LOGS_PREVIEW } from './adminApi';
+import { listAuditLogs } from './adminApi';
 
 export function AuditLogsPage(): ReactElement {
   const { firebaseUser, user, memberships } = useAuth();
   const { toast } = useToast();
   const globalAdmin = isGlobalAdminRole(user);
-  const defaultTenantId = resolveActiveTenantId(user, memberships);
+  const defaultTenantId = resolveActiveTenantIdForRoles(user, memberships, [
+    Role.COLLEGE_ADMIN,
+  ]);
 
   const [tenantFilter, setTenantFilter] = useState<string>(
     globalAdmin ? '' : (defaultTenantId ?? ''),
@@ -23,30 +35,33 @@ export function AuditLogsPage(): ReactElement {
   const [searchQuery, setSearchQuery] = useState('');
   const [limit, setLimit] = useState(20);
   const [cursorStack, setCursorStack] = useState<string[]>([]);
-  const [sampleMode, setSampleMode] = useState(false);
 
+  const effectiveTenantFilter = globalAdmin
+    ? tenantFilter.trim()
+    : (defaultTenantId ?? '');
+
+  const missingTenantContext = !globalAdmin && !effectiveTenantFilter;
   const activeCursor =
     cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : undefined;
 
   const logsQuery = useQuery({
-    queryKey: ['audit-logs', tenantFilter, activeCursor, limit],
+    queryKey: ['audit-logs', effectiveTenantFilter, activeCursor, limit],
     queryFn: () =>
       listAuditLogs(
         {
-          tenantId: tenantFilter.trim() || undefined,
+          tenantId: effectiveTenantFilter || undefined,
           cursor: activeCursor,
           limit,
         },
         firebaseUser,
       ),
-    enabled: Boolean(firebaseUser) && !sampleMode,
+    enabled: Boolean(firebaseUser) && !missingTenantContext,
     retry: false,
   });
 
   const items: AuditLog[] = useMemo(
-    () =>
-      sampleMode ? SAMPLE_AUDIT_LOGS_PREVIEW : (logsQuery.data?.items ?? []),
-    [logsQuery.data, sampleMode],
+    () => (logsQuery.isError ? [] : (logsQuery.data?.items ?? [])),
+    [logsQuery.data, logsQuery.isError],
   );
 
   const filteredItems = useMemo(() => {
@@ -69,6 +84,9 @@ export function AuditLogsPage(): ReactElement {
   }, [actionFilter, items, searchQuery]);
 
   const handleExportCsv = (): void => {
+    if (logsQuery.isError || filteredItems.length === 0) {
+      return;
+    }
     const csv = rowsToCsv(
       [
         'id',
@@ -97,7 +115,7 @@ export function AuditLogsPage(): ReactElement {
     toast({
       variant: 'success',
       title: 'Audit Logs Exported',
-      description: `Exported ${filteredItems.length} audit records safely as CSV.`,
+      description: `Exported ${filteredItems.length} visible page record(s) safely as CSV.`,
     });
   };
 
@@ -106,28 +124,54 @@ export function AuditLogsPage(): ReactElement {
       title="Security Audit Logs"
       subtitle="Immutable append-only audit trail with cursor pagination and formula-safe CSV export"
       headerActions={
-        <Button variant="secondary" size="sm" onClick={handleExportCsv}>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={logsQuery.isError || filteredItems.length === 0}
+          onClick={handleExportCsv}
+        >
           <Download className="h-3.5 w-3.5" />
-          <span>Export CSV</span>
+          <span>Export Visible Page CSV</span>
         </Button>
       }
     >
-      {logsQuery.error && !sampleMode && (
-        <Card className="border-amber-200 bg-amber-50/70">
+      {missingTenantContext && (
+        <Card role="alert" className="border-red-200 bg-red-50/80">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="h-5 w-5 text-fc-danger shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-semibold text-red-900">
+                Active College Admin membership required
+              </p>
+              <p className="text-xs text-red-800">
+                No active College Admin tenant membership is available for viewing tenant audit logs.
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {logsQuery.error && !missingTenantContext && (
+        <Card role="alert" className="border-red-200 bg-red-50/80">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-amber-900">
-              {logsQuery.error instanceof Error
-                ? logsQuery.error.message
-                : 'Unable to load audit logs from API.'}
-            </p>
+            <div>
+              <p className="text-sm font-semibold text-red-900">
+                Failed to load audit logs from API
+              </p>
+              <p className="text-xs text-red-800">
+                {logsQuery.error instanceof Error
+                  ? logsQuery.error.message
+                  : 'Unable to fetch audit events.'}
+              </p>
+            </div>
             <Button
               size="sm"
               variant="secondary"
               onClick={() => {
-                setSampleMode(true);
+                void logsQuery.refetch();
               }}
             >
-              Load Sample Audit Trail
+              Retry
             </Button>
           </div>
         </Card>
@@ -139,32 +183,35 @@ export function AuditLogsPage(): ReactElement {
             <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
+              aria-label="Filter current page by actor or target"
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
               }}
-              placeholder="Search actor ID, target ID, or target type..."
+              placeholder="Current page search (actor, target, tenant)..."
               className="w-full rounded-xl border border-fc-border bg-white pl-9 pr-3 py-2 text-xs text-slate-900 focus:border-fc-primary focus:outline-none"
             />
           </div>
           <input
             type="text"
+            aria-label="Filter current page by action"
             value={actionFilter}
             onChange={(e) => {
               setActionFilter(e.target.value);
             }}
-            placeholder="Filter action (e.g. TENANT_CREATED)"
+            placeholder="Current page action filter (e.g. TENANT_CREATED)"
             className="rounded-xl border border-fc-border bg-white px-3 py-2 text-xs text-slate-900 focus:border-fc-primary focus:outline-none"
           />
           {globalAdmin && (
             <input
               type="text"
+              aria-label="Filter entire result set by tenant ID"
               value={tenantFilter}
               onChange={(e) => {
                 setTenantFilter(e.target.value);
                 setCursorStack([]);
               }}
-              placeholder="Tenant ID (all if empty)"
+              placeholder="Server tenantId filter (all if empty)"
               className="rounded-xl border border-fc-border bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-fc-primary focus:outline-none"
             />
           )}
@@ -182,6 +229,11 @@ export function AuditLogsPage(): ReactElement {
             <option value={50}>50 / page</option>
           </select>
         </div>
+
+        <p className="text-[11px] text-slate-500">
+          Filter scope: {globalAdmin ? 'Tenant ID queries the entire backend audit log across all pages.' : 'Tenant scope is locked to your active college.'}{' '}
+          Keyword and action filters narrow only the currently loaded page ({items.length} fetched on page {cursorStack.length + 1}), and CSV export downloads the matching rows on this page.
+        </p>
 
         <div className="overflow-x-auto border border-fc-border rounded-xl">
           <table className="w-full text-left text-xs">
@@ -203,7 +255,9 @@ export function AuditLogsPage(): ReactElement {
                   >
                     {logsQuery.isLoading
                       ? 'Loading audit trail...'
-                      : 'No audit events match your filter.'}
+                      : logsQuery.isError
+                        ? 'Audit records unavailable due to API error.'
+                        : 'No audit events match your filter on this page.'}
                   </td>
                 </tr>
               ) : (
@@ -234,16 +288,16 @@ export function AuditLogsPage(): ReactElement {
           </table>
         </div>
 
-        <div className="flex items-center justify-between pt-1 text-xs text-slate-500">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-500">
           <span>
-            Showing {filteredItems.length} event(s) · Page{' '}
+            Showing {filteredItems.length} of {items.length} event(s) on this page · Page{' '}
             {cursorStack.length + 1}
           </span>
           <div className="flex items-center gap-2">
             <Button
               size="sm"
               variant="ghost"
-              disabled={cursorStack.length === 0}
+              disabled={cursorStack.length === 0 || logsQuery.isFetching}
               onClick={() => {
                 setCursorStack([]);
               }}
@@ -254,7 +308,22 @@ export function AuditLogsPage(): ReactElement {
             <Button
               size="sm"
               variant="secondary"
-              disabled={!logsQuery.data?.hasMore || !logsQuery.data.nextCursor}
+              disabled={cursorStack.length === 0 || logsQuery.isFetching}
+              onClick={() => {
+                setCursorStack((prev) => prev.slice(0, -1));
+              }}
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              <span>Previous Page</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={
+                !logsQuery.data?.hasMore ||
+                !logsQuery.data.nextCursor ||
+                logsQuery.isFetching
+              }
               onClick={() => {
                 const next = logsQuery.data?.nextCursor;
                 if (next) {

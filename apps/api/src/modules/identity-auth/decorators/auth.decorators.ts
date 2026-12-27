@@ -17,6 +17,8 @@ export const ROLES_KEY = 'required_roles';
 export const PERMISSIONS_KEY = 'required_permissions';
 export const REQUIRE_TENANT_KEY = 'require_tenant_context';
 export const ALLOW_GLOBAL_ROLES_KEY = 'allow_global_roles';
+export const ALLOW_INACTIVE_TENANT_FOR_GLOBAL_KEY =
+  'allow_inactive_tenant_for_global_roles';
 
 export const Public = (): MethodDecorator & ClassDecorator =>
   SetMetadata(IS_PUBLIC_KEY, true);
@@ -40,6 +42,9 @@ export const AllowGlobalRoles = (
   ...roles: Role[]
 ): MethodDecorator & ClassDecorator =>
   SetMetadata(ALLOW_GLOBAL_ROLES_KEY, roles);
+
+export const AllowInactiveTenantForGlobalRoles = (): MethodDecorator &
+  ClassDecorator => SetMetadata(ALLOW_INACTIVE_TENANT_FOR_GLOBAL_KEY, true);
 
 export const CurrentAuth = createParamDecorator(
   (_data: unknown, ctx: ExecutionContext): VerifiedAuthContext | undefined => {

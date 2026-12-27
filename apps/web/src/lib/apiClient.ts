@@ -31,8 +31,22 @@ export interface ApiRequestOptions {
 
 export function isGlobalAdminRole(user: User | null): boolean {
   return (
-    user?.globalRole === Role.SUPER_ADMIN ||
-    user?.globalRole === Role.PLATFORM_ADMIN
+    user !== null &&
+    user.status === AccountStatus.ACTIVE &&
+    (user.globalRole === Role.SUPER_ADMIN ||
+      user.globalRole === Role.PLATFORM_ADMIN)
+  );
+}
+
+export function getActiveMemberships(
+  user: User | null,
+  memberships: readonly Membership[],
+): Membership[] {
+  if (!user || user.status !== AccountStatus.ACTIVE) {
+    return [];
+  }
+  return memberships.filter(
+    (m) => m.userId === user.id && m.status === AccountStatus.ACTIVE,
   );
 }
 
@@ -41,16 +55,60 @@ export function resolveActiveTenantId(
   memberships: readonly Membership[],
   preferredTenantId?: string | null,
 ): string | null {
+  if (!user || user.status !== AccountStatus.ACTIVE) {
+    return null;
+  }
+
+  const activeMemberships = getActiveMemberships(user, memberships);
+  const activeTenantIds = new Set(activeMemberships.map((m) => m.tenantId));
+  const globalAdmin = isGlobalAdminRole(user);
+
   if (preferredTenantId && preferredTenantId.trim().length > 0) {
-    return preferredTenantId.trim();
+    const trimmed = preferredTenantId.trim();
+    if (globalAdmin || activeTenantIds.has(trimmed)) {
+      return trimmed;
+    }
+    return null;
   }
-  if (user?.defaultTenantId && user.defaultTenantId.trim().length > 0) {
-    return user.defaultTenantId;
+
+  if (user.defaultTenantId && user.defaultTenantId.trim().length > 0) {
+    const def = user.defaultTenantId.trim();
+    if (globalAdmin || activeTenantIds.has(def)) {
+      return def;
+    }
   }
-  const activeMembership = memberships.find(
-    (m) => m.status === AccountStatus.ACTIVE,
+
+  return activeMemberships[0]?.tenantId ?? null;
+}
+
+export function resolveActiveTenantIdForRoles(
+  user: User | null,
+  memberships: readonly Membership[],
+  allowedRoles: readonly Role[],
+  preferredTenantId?: string | null,
+): string | null {
+  if (!user || user.status !== AccountStatus.ACTIVE) {
+    return null;
+  }
+
+  const eligibleMemberships = getActiveMemberships(user, memberships).filter(
+    (m) => allowedRoles.includes(m.role),
   );
-  return activeMembership?.tenantId ?? memberships[0]?.tenantId ?? null;
+  const eligibleTenantIds = new Set(eligibleMemberships.map((m) => m.tenantId));
+
+  if (preferredTenantId && preferredTenantId.trim().length > 0) {
+    const trimmed = preferredTenantId.trim();
+    return eligibleTenantIds.has(trimmed) ? trimmed : null;
+  }
+
+  if (user.defaultTenantId && user.defaultTenantId.trim().length > 0) {
+    const def = user.defaultTenantId.trim();
+    if (eligibleTenantIds.has(def)) {
+      return def;
+    }
+  }
+
+  return eligibleMemberships[0]?.tenantId ?? null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

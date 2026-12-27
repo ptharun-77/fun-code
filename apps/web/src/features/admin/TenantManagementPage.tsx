@@ -13,11 +13,11 @@ import { type FormEvent, type ReactElement, useMemo, useState } from 'react';
 import { AppShell } from '../../components/AppShell';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
+import { isGlobalAdminRole } from '../../lib/apiClient';
 import {
   createTenant,
   fetchTenantUsage,
   listTenants,
-  SAMPLE_TENANTS_PREVIEW,
   type TenantQuotaSnapshot,
   updateTenantStatus,
 } from './adminApi';
@@ -72,20 +72,22 @@ function formatStorageBytes(bytes: number): string {
 }
 
 export function TenantManagementPage(): ReactElement {
-  const { firebaseUser } = useAuth();
+  const { firebaseUser, user } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const globalAdmin = isGlobalAdminRole(user);
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | TenantStatus>('ALL');
   const [selectedTenantId, setSelectedTenantId] = useState<string | null>(null);
-  const [sampleMode, setSampleMode] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newSlug, setNewSlug] = useState('');
+  const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
   const [newDomain, setNewDomain] = useState('');
   const [newPlan, setNewPlan] = useState('college-pro');
+  const [createError, setCreateError] = useState<string | null>(null);
   const [submittingCreate, setSubmittingCreate] = useState(false);
 
   const [statusTarget, setStatusTarget] = useState<{
@@ -93,19 +95,19 @@ export function TenantManagementPage(): ReactElement {
     nextStatus: TenantStatus;
   } | null>(null);
   const [statusReason, setStatusReason] = useState('');
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [submittingStatus, setSubmittingStatus] = useState(false);
 
   const tenantsQuery = useQuery({
     queryKey: ['platform-tenants-management'],
     queryFn: () => listTenants({ limit: 50 }, firebaseUser),
-    enabled: Boolean(firebaseUser) && !sampleMode,
+    enabled: globalAdmin && Boolean(firebaseUser),
     retry: false,
   });
 
   const tenants: Tenant[] = useMemo(
-    () =>
-      sampleMode ? SAMPLE_TENANTS_PREVIEW : (tenantsQuery.data?.items ?? []),
-    [sampleMode, tenantsQuery.data],
+    () => tenantsQuery.data?.items ?? [],
+    [tenantsQuery.data],
   );
 
   const activeQuotaTenantId = selectedTenantId ?? tenants[0]?.id ?? null;
@@ -114,7 +116,7 @@ export function TenantManagementPage(): ReactElement {
     queryKey: ['tenant-quota-usage', activeQuotaTenantId],
     queryFn: () =>
       fetchTenantUsage(activeQuotaTenantId ?? '', firebaseUser),
-    enabled: Boolean(activeQuotaTenantId) && Boolean(firebaseUser) && !sampleMode,
+    enabled: globalAdmin && Boolean(activeQuotaTenantId) && Boolean(firebaseUser),
     retry: false,
   });
 
@@ -137,8 +139,13 @@ export function TenantManagementPage(): ReactElement {
 
   const handleCreateTenant = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
+    if (!globalAdmin) {
+      return;
+    }
+    setCreateError(null);
     setSubmittingCreate(true);
     const resolvedSlug = newSlug.trim() || slugify(newName);
+    const idemKey = `create-tenant:${resolvedSlug}:${newPlan}:${newName.trim()}`;
     try {
       const created = await createTenant(
         {
@@ -147,28 +154,36 @@ export function TenantManagementPage(): ReactElement {
           domain: newDomain.trim() || undefined,
           plan: newPlan,
         },
-        `create-tenant-${resolvedSlug}-${Date.now()}`,
+        idemKey,
         firebaseUser,
       );
       setCreateOpen(false);
       setNewName('');
       setNewSlug('');
+      setSlugManuallyEdited(false);
       setNewDomain('');
       setSelectedTenantId(created.id);
-      await queryClient.invalidateQueries({
-        queryKey: ['platform-tenants-management'],
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ['platform-tenants-management'],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['admin-tenants-list'],
+        }),
+      ]);
       toast({
         variant: 'success',
         title: 'Tenant Created',
         description: `${created.name} (${created.slug}) is now active.`,
       });
     } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to create tenant.';
+      setCreateError(msg);
       toast({
         variant: 'error',
         title: 'Create Failed',
-        description:
-          err instanceof Error ? err.message : 'Unable to create tenant.',
+        description: msg,
       });
     } finally {
       setSubmittingCreate(false);
@@ -177,10 +192,12 @@ export function TenantManagementPage(): ReactElement {
 
   const handleConfirmStatusChange = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!statusTarget) {
+    if (!statusTarget || !globalAdmin) {
       return;
     }
+    setStatusError(null);
     setSubmittingStatus(true);
+    const idemKey = `tenant-status:${statusTarget.tenant.id}:${statusTarget.tenant.status}:${statusTarget.nextStatus}:${statusReason.trim()}`;
     try {
       const updated = await updateTenantStatus(
         statusTarget.tenant.id,
@@ -188,25 +205,35 @@ export function TenantManagementPage(): ReactElement {
           status: statusTarget.nextStatus,
           reason: statusReason.trim(),
         },
-        `tenant-status-${statusTarget.tenant.id}-${statusTarget.nextStatus}-${Date.now()}`,
+        idemKey,
         firebaseUser,
       );
       setStatusTarget(null);
       setStatusReason('');
-      await queryClient.invalidateQueries({
-        queryKey: ['platform-tenants-management'],
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ['platform-tenants-management'],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['admin-tenants-list'],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['tenant-quota-usage', updated.id],
+        }),
+      ]);
       toast({
         variant: 'success',
         title: 'Tenant Status Updated',
         description: `${updated.name} is now ${updated.status}.`,
       });
     } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to update status.';
+      setStatusError(msg);
       toast({
         variant: 'error',
         title: 'Status Update Failed',
-        description:
-          err instanceof Error ? err.message : 'Unable to update status.',
+        description: msg,
       });
     } finally {
       setSubmittingStatus(false);
@@ -254,7 +281,9 @@ export function TenantManagementPage(): ReactElement {
         <Button
           variant="primary"
           size="sm"
+          disabled={!globalAdmin}
           onClick={() => {
+            setCreateError(null);
             setCreateOpen(true);
           }}
         >
@@ -263,10 +292,18 @@ export function TenantManagementPage(): ReactElement {
         </Button>
       }
     >
-      {tenantsQuery.error && !sampleMode && (
-        <Card className="border-amber-200 bg-amber-50/70">
+      {!globalAdmin && (
+        <Card role="alert" className="border-red-200 bg-red-50/80">
+          <p className="text-xs font-semibold text-red-900">
+            Super Admin or Platform Admin global role is required to manage college tenants.
+          </p>
+        </Card>
+      )}
+
+      {tenantsQuery.error && (
+        <Card role="alert" className="border-red-200 bg-red-50/80">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-amber-900">
+            <p className="text-xs text-red-900">
               {tenantsQuery.error instanceof Error
                 ? tenantsQuery.error.message
                 : 'Unable to load tenants from API.'}
@@ -275,10 +312,10 @@ export function TenantManagementPage(): ReactElement {
               size="sm"
               variant="secondary"
               onClick={() => {
-                setSampleMode(true);
+                void tenantsQuery.refetch();
               }}
             >
-              Load Sample Tenants
+              Retry
             </Button>
           </div>
         </Card>
@@ -322,7 +359,9 @@ export function TenantManagementPage(): ReactElement {
           <div className="space-y-3">
             {filteredTenants.length === 0 ? (
               <div className="rounded-xl border border-dashed border-fc-border p-8 text-center text-xs text-slate-500">
-                No tenants match the current filter.
+                {tenantsQuery.isLoading
+                  ? 'Loading tenants...'
+                  : 'No tenants match the current filter.'}
               </div>
             ) : (
               filteredTenants.map((tenant) => {
@@ -377,6 +416,8 @@ export function TenantManagementPage(): ReactElement {
                             size="sm"
                             variant="danger"
                             onClick={() => {
+                              setStatusError(null);
+                              setStatusReason('');
                               setStatusTarget({
                                 tenant,
                                 nextStatus: TenantStatus.SUSPENDED,
@@ -391,6 +432,8 @@ export function TenantManagementPage(): ReactElement {
                             size="sm"
                             variant="secondary"
                             onClick={() => {
+                              setStatusError(null);
+                              setStatusReason('');
                               setStatusTarget({
                                 tenant,
                                 nextStatus: TenantStatus.ACTIVE,
@@ -427,7 +470,27 @@ export function TenantManagementPage(): ReactElement {
             )}
           </div>
 
-          {quotaBars.length === 0 ? (
+          {usageQuery.error ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-800 space-y-2"
+            >
+              <p>
+                {usageQuery.error instanceof Error
+                  ? usageQuery.error.message
+                  : 'Unable to load tenant quota metrics.'}
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  void usageQuery.refetch();
+                }}
+              >
+                Retry Quotas
+              </Button>
+            </div>
+          ) : quotaBars.length === 0 ? (
             <div className="rounded-xl border border-dashed border-fc-border p-8 text-center text-xs text-slate-500">
               {usageQuery.isLoading
                 ? 'Loading quota usage...'
@@ -497,11 +560,13 @@ export function TenantManagementPage(): ReactElement {
                 <input
                   type="text"
                   required
+                  minLength={2}
                   value={newName}
                   onChange={(e) => {
-                    setNewName(e.target.value);
-                    if (!newSlug) {
-                      setNewSlug(slugify(e.target.value));
+                    const nextName = e.target.value;
+                    setNewName(nextName);
+                    if (!slugManuallyEdited) {
+                      setNewSlug(slugify(nextName));
                     }
                   }}
                   placeholder="PSG College of Technology"
@@ -515,8 +580,10 @@ export function TenantManagementPage(): ReactElement {
                 <input
                   type="text"
                   required
+                  minLength={2}
                   value={newSlug}
                   onChange={(e) => {
+                    setSlugManuallyEdited(true);
                     setNewSlug(slugify(e.target.value));
                   }}
                   placeholder="psg-tech"
@@ -553,11 +620,20 @@ export function TenantManagementPage(): ReactElement {
                   <option value="enterprise">enterprise (50,000 seats)</option>
                 </select>
               </div>
+              {createError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+                >
+                  {createError}
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <Button
                   variant="ghost"
                   onClick={() => {
                     setCreateOpen(false);
+                    setCreateError(null);
                   }}
                 >
                   Cancel
@@ -610,11 +686,20 @@ export function TenantManagementPage(): ReactElement {
                   className="mt-1 w-full rounded-xl border border-fc-border px-3 py-2 text-xs text-slate-900 focus:border-fc-primary focus:outline-none"
                 />
               </div>
+              {statusError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+                >
+                  {statusError}
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-1">
                 <Button
                   variant="ghost"
                   onClick={() => {
                     setStatusTarget(null);
+                    setStatusError(null);
                   }}
                 >
                   Cancel

@@ -1,4 +1,7 @@
-import { Role } from '@fun-code/contracts';
+import {
+  AccountStatus,
+  Role,
+} from '@fun-code/contracts';
 import { QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement, ReactNode } from 'react';
 import {
@@ -12,7 +15,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { RealtimeProvider } from './contexts/RealtimeContext';
 import { ToastProvider } from './contexts/ToastContext';
-import { resolveActiveTenantId } from './lib/apiClient';
+import { resolveActiveTenantIdForRoles } from './lib/apiClient';
 import { queryClient } from './lib/queryClient';
 import {
   AuthenticatedRoute,
@@ -63,27 +66,48 @@ const MentorDashboardRoute = lazyRoute(
 
 interface ActiveRoleGuardProps {
   allowedRoles: readonly Role[];
-  scope?: 'global' | 'any';
+  scope?: 'global' | 'tenant' | 'any';
   children: ReactNode;
 }
 
-function ActiveRoleGuard({
+export function ActiveRoleGuard({
   allowedRoles,
   scope = 'any',
   children,
 }: ActiveRoleGuardProps): ReactElement {
   const { user, memberships } = useAuth();
   const hasGlobal =
-    user?.globalRole !== undefined && allowedRoles.includes(user.globalRole);
-  const activeTenantId =
-    scope === 'any' && !hasGlobal
-      ? resolveActiveTenantId(user, memberships)
-      : undefined;
+    user !== null &&
+    user.status === AccountStatus.ACTIVE &&
+    user.globalRole !== undefined &&
+    allowedRoles.includes(user.globalRole);
+
+  if (scope === 'global') {
+    return (
+      <RoleRoute allowedRoles={allowedRoles} scope="global">
+        {children}
+      </RoleRoute>
+    );
+  }
+
+  if (scope === 'any' && hasGlobal) {
+    return (
+      <RoleRoute allowedRoles={allowedRoles} scope="global">
+        {children}
+      </RoleRoute>
+    );
+  }
+
+  const activeTenantId = resolveActiveTenantIdForRoles(
+    user,
+    memberships,
+    allowedRoles,
+  );
 
   return (
     <RoleRoute
       allowedRoles={allowedRoles}
-      scope={scope}
+      scope="tenant"
       tenantId={activeTenantId}
     >
       {children}
@@ -246,9 +270,8 @@ export function AppRoutes(): ReactElement {
           path="/mentor/dashboard"
           element={
             <ActiveRoleGuard
+              scope="tenant"
               allowedRoles={[
-                Role.SUPER_ADMIN,
-                Role.PLATFORM_ADMIN,
                 Role.COLLEGE_ADMIN,
                 Role.COLLEGE_COORDINATOR,
                 Role.MENTOR,

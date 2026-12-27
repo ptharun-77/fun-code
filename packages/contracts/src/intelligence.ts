@@ -92,6 +92,7 @@ export interface SkillRecommendation {
   overrideReason?: string;
   overriddenBy?: string;
   overriddenAt?: string;
+  targetMastery?: number;
 }
 
 export type StudentHealthState = 'HEALTHY' | 'ATTENTION' | 'CRITICAL';
@@ -157,7 +158,27 @@ export interface MentorStudentOverviewItem {
   evidenceCount: number;
   healthState: StudentHealthState;
   reasons: string[];
+  skillMasteryMap?: Record<string, number>;
   lastActiveAt?: string;
+}
+
+export interface MentorInterventionRecord {
+  id: string;
+  tenantId: string;
+  studentId: string;
+  skillId: string;
+  action: RecommendationOverrideAction;
+  practiceSetTitle: string;
+  guidanceNote: string;
+  beforeMastery: number;
+  afterMastery: number;
+  targetMastery: number;
+  targetSkillId?: string;
+  createdBy: string;
+  createdByRole: string;
+  idempotencyKey?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface MentorOverviewResponse {

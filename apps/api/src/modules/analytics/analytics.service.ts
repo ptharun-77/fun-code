@@ -272,6 +272,7 @@ export class AnalyticsService {
             Array.isArray(s.healthReasons) && s.healthReasons.length > 0
               ? s.healthReasons
               : ['No materialized evidence reasons available yet'],
+          ...(s.skillMasteryMap ? { skillMasteryMap: s.skillMasteryMap } : {}),
           ...(s.lastActiveAt ? { lastActiveAt: s.lastActiveAt } : {}),
         };
       })
@@ -455,6 +456,91 @@ export class AnalyticsService {
         studentSnapshotCount: studentSnaps.docs.length,
         totalStudents: overview.totalStudents,
         cpiScore: overview.collegePerformanceIndex.normalizedScore,
+      },
+    });
+
+    return lines.join('\n');
+  }
+
+  /**
+   * GET /api/v1/analytics/platform/export?format=csv
+   * Reads ONLY materialized `platformAnalytics/overview` doc, neutralizes CSV cells, and emits an AuditLog entry.
+   */
+  async exportPlatformAnalyticsCsv(
+    actorId: string,
+    actorRole: Role,
+    meta?: { ipAddress?: string; userAgent?: string },
+  ): Promise<string> {
+    if (
+      actorRole !== Role.SUPER_ADMIN &&
+      actorRole !== Role.PLATFORM_ADMIN
+    ) {
+      throw new ForbiddenException({
+        code: 'PLATFORM_EXPORT_FORBIDDEN',
+        message: 'Only verified Super or Platform Admins can export global platform analytics',
+      });
+    }
+
+    const overview = await this.getPlatformOverview();
+    const lines: string[] = [
+      'recordType,scope,tenantId,tenantName,totalTenants,activeTenants,totalStudents,activeStudents,totalSubmissions,avgGrowthScore,avgPassRate,cpiScore,systemStatus,updatedAt',
+      [
+        'PLATFORM_SUMMARY',
+        'platform',
+        'global',
+        'All Colleges (Platform)',
+        escapeCsvCell(overview.globalKpis.totalTenants),
+        escapeCsvCell(overview.globalKpis.activeTenants),
+        escapeCsvCell(overview.globalKpis.totalStudents),
+        escapeCsvCell(overview.globalKpis.activeStudents),
+        escapeCsvCell(overview.globalKpis.totalSubmissionsProcessed),
+        escapeCsvCell(overview.globalKpis.avgGrowthScore),
+        escapeCsvCell(overview.globalKpis.avgPassRate),
+        '',
+        escapeCsvCell(overview.systemHealth.status),
+        escapeCsvCell(overview.updatedAt),
+      ].join(','),
+    ];
+
+    const colleges =
+      overview.topColleges.length > 0
+        ? overview.topColleges
+        : Object.values(overview.tenantSummaries);
+
+    for (const college of colleges) {
+      lines.push(
+        [
+          'COLLEGE_RANKING',
+          'tenant',
+          escapeCsvCell(college.tenantId),
+          escapeCsvCell(college.tenantName),
+          '',
+          '',
+          escapeCsvCell(college.totalStudents),
+          escapeCsvCell(college.activeStudents),
+          '',
+          escapeCsvCell(college.avgGrowthScore),
+          escapeCsvCell(college.passRate),
+          escapeCsvCell(college.cpiScore ?? ''),
+          '',
+          escapeCsvCell(overview.updatedAt),
+        ].join(','),
+      );
+    }
+
+    await this.auditLogService.record({
+      tenantId: 'global',
+      actorId,
+      actorRole,
+      action: 'PLATFORM_ANALYTICS_EXPORTED',
+      targetType: 'platformAnalytics',
+      targetId: 'overview',
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+      changes: {
+        format: 'csv',
+        totalTenants: overview.globalKpis.totalTenants,
+        collegeRowsExported: colleges.length,
       },
     });
 

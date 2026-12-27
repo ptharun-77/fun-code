@@ -1,7 +1,9 @@
 import {
   DifficultyLevel,
+  type MentorInterventionRecord,
   type MentorOverviewResponse,
   type MentorStudentOverviewItem,
+  Role,
   type SkillConfidenceLabel,
   type StudentHealthState,
 } from '@fun-code/contracts';
@@ -22,16 +24,42 @@ import { type FormEvent, type ReactElement, useMemo, useState } from 'react';
 import { AppShell } from '../../components/AppShell';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import { resolveActiveTenantId } from '../../lib/apiClient';
+import {
+  getActiveMemberships,
+  resolveActiveTenantIdForRoles,
+} from '../../lib/apiClient';
 import {
   fetchMentorOverview,
   fetchStudent360,
-  type InterventionLogEntry,
-  SAMPLE_MENTOR_OVERVIEW,
-  SAMPLE_STUDENT_360_MAP,
+  fetchStudentInterventions,
   type Student360Response,
   submitRecommendationOverride,
 } from './mentorApi';
+
+const MENTOR_ALLOWED_ROLES = [
+  Role.MENTOR,
+  Role.COLLEGE_ADMIN,
+  Role.COLLEGE_COORDINATOR,
+] as const;
+
+function buildInterventionIdempotencyKey(params: {
+  tenantId: string;
+  studentId: string;
+  skillId: string;
+  action: 'PIN' | 'OVERRIDE';
+  practiceSetTitle: string;
+  guidanceNote: string;
+  targetMastery: number;
+  sessionNonce: string;
+}): string {
+  const payload = JSON.stringify(params);
+  let hash = 2166136261;
+  for (let i = 0; i < payload.length; i += 1) {
+    hash ^= payload.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return `int-${params.tenantId}-${params.studentId}-${params.skillId}-${hash.toString(16).padStart(8, '0')}`;
+}
 
 function healthBadgeMeta(state: StudentHealthState): {
   variant: BadgeVariant;
@@ -66,21 +94,37 @@ function heatmapCellClass(score: number): string {
   return 'bg-red-50 text-red-700 border-red-200';
 }
 
-const DEFAULT_HEATMAP_TOPICS = [
-  'arrays-hashing',
-  'trees-graphs',
-  'dynamic-programming',
-  'sql-joins',
-] as const;
-
 export function MentorDashboardPage(): ReactElement {
   const { firebaseUser, user, memberships } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const defaultTenantId = resolveActiveTenantId(user, memberships);
-  const [tenantId, setTenantId] = useState<string>(defaultTenantId ?? 'mit');
-  const [sampleMode, setSampleMode] = useState(false);
+  const activeMentorMemberships = useMemo(
+    () =>
+      getActiveMemberships(user, memberships).filter((m) =>
+        (MENTOR_ALLOWED_ROLES as readonly Role[]).includes(m.role),
+      ),
+    [memberships, user],
+  );
+
+  const defaultTenantId = resolveActiveTenantIdForRoles(
+    user,
+    memberships,
+    MENTOR_ALLOWED_ROLES,
+  );
+  const [selectedTenantId, setSelectedTenantId] = useState<string>(
+    defaultTenantId ?? '',
+  );
+
+  const tenantId = useMemo(() => {
+    const candidate = selectedTenantId.trim() || defaultTenantId || '';
+    if (!candidate) {
+      return '';
+    }
+    return activeMentorMemberships.some((m) => m.tenantId === candidate)
+      ? candidate
+      : '';
+  }, [activeMentorMemberships, defaultTenantId, selectedTenantId]);
 
   const [healthFilter, setHealthFilter] = useState<'ALL' | StudentHealthState>(
     'ALL',
@@ -92,47 +136,44 @@ export function MentorDashboardPage(): ReactElement {
 
   // Intervention modal state
   const [interventionOpen, setInterventionOpen] = useState(false);
-  const [targetSkillId, setTargetSkillId] = useState('dynamic-programming');
+  const [interventionNonce, setInterventionNonce] = useState('');
+  const [targetSkillId, setTargetSkillId] = useState('');
   const [actionType, setActionType] = useState<'PIN' | 'OVERRIDE'>('PIN');
-  const [practiceSetTitle, setPracticeSetTitle] = useState(
-    'DP Foundations & Memoization Drill (5 problems)',
-  );
+  const [practiceSetTitle, setPracticeSetTitle] = useState('');
   const [guidanceNote, setGuidanceNote] = useState('');
   const [targetMastery, setTargetMastery] = useState(75);
   const [submittingIntervention, setSubmittingIntervention] = useState(false);
-  const [interventionLogs, setInterventionLogs] = useState<
-    InterventionLogEntry[]
-  >([]);
 
   const overviewQuery = useQuery<MentorOverviewResponse>({
     queryKey: ['mentor-overview', tenantId],
     queryFn: () => fetchMentorOverview(tenantId, firebaseUser),
-    enabled: Boolean(firebaseUser) && Boolean(tenantId) && !sampleMode,
+    enabled: Boolean(firebaseUser) && Boolean(tenantId),
     retry: false,
   });
 
-  const effectiveOverview: MentorOverviewResponse | null = sampleMode
-    ? SAMPLE_MENTOR_OVERVIEW
-    : (overviewQuery.data ?? null);
+  const effectiveOverview: MentorOverviewResponse | null =
+    overviewQuery.data ?? null;
 
   const student360Query = useQuery<Student360Response>({
     queryKey: ['student-360', tenantId, selectedStudentId],
     queryFn: () =>
       fetchStudent360(tenantId, selectedStudentId ?? '', firebaseUser),
     enabled:
-      Boolean(selectedStudentId) && Boolean(firebaseUser) && !sampleMode,
+      Boolean(tenantId) && Boolean(selectedStudentId) && Boolean(firebaseUser),
     retry: false,
   });
 
-  const activeStudent360: Student360Response | null = useMemo(() => {
-    if (!selectedStudentId) {
-      return null;
-    }
-    if (sampleMode) {
-      return SAMPLE_STUDENT_360_MAP[selectedStudentId] ?? null;
-    }
-    return student360Query.data ?? null;
-  }, [sampleMode, selectedStudentId, student360Query.data]);
+  const interventionsQuery = useQuery<MentorInterventionRecord[]>({
+    queryKey: ['student-interventions', tenantId, selectedStudentId],
+    queryFn: () =>
+      fetchStudentInterventions(tenantId, selectedStudentId ?? '', firebaseUser),
+    enabled:
+      Boolean(tenantId) && Boolean(selectedStudentId) && Boolean(firebaseUser),
+    retry: false,
+  });
+
+  const activeStudent360: Student360Response | null =
+    selectedStudentId ? (student360Query.data ?? null) : null;
 
   const filteredStudents: MentorStudentOverviewItem[] = useMemo(() => {
     const list = effectiveOverview?.students ?? [];
@@ -154,40 +195,37 @@ export function MentorDashboardPage(): ReactElement {
   }, [effectiveOverview, healthFilter, search]);
 
   const heatmapTopics = useMemo(() => {
-    const topics = new Set<string>(DEFAULT_HEATMAP_TOPICS);
+    const topics = new Set<string>();
+    for (const stu of effectiveOverview?.students ?? []) {
+      for (const skillId of Object.keys(stu.skillMasteryMap ?? {})) {
+        topics.add(skillId);
+      }
+    }
     if (activeStudent360) {
       for (const skill of activeStudent360.skills) {
         topics.add(skill.skillId);
       }
+      for (const skillId of Object.keys(
+        activeStudent360.snapshot.skillMasteryMap,
+      )) {
+        topics.add(skillId);
+      }
     }
     return Array.from(topics).slice(0, 6);
-  }, [activeStudent360]);
+  }, [activeStudent360, effectiveOverview]);
 
   const heatmapRows = useMemo(() => {
     const students = effectiveOverview?.students ?? [];
     return students.map((stu) => {
-      const sample360 = sampleMode
-        ? SAMPLE_STUDENT_360_MAP[stu.studentId]
-        : stu.studentId === activeStudent360?.studentId
-          ? activeStudent360
-          : undefined;
+      const detailMap =
+        stu.studentId === activeStudent360?.studentId
+          ? activeStudent360.snapshot.skillMasteryMap
+          : stu.skillMasteryMap;
 
-      const scores: Record<string, number> = {};
+      const scores: Record<string, number | null> = {};
       for (const topic of heatmapTopics) {
-        if (sample360?.snapshot.skillMasteryMap[topic] !== undefined) {
-          scores[topic] = sample360.snapshot.skillMasteryMap[topic];
-        } else {
-          // Derive representative topic signal from student growthScore when detailed 360 isn't opened yet
-          const penalty = stu.reasons.some((r) =>
-            r.toLowerCase().includes(topic.split('-')[0] ?? ''),
-          )
-            ? -18
-            : 0;
-          scores[topic] = Math.max(
-            15,
-            Math.min(100, Math.round(stu.growthScore + penalty)),
-          );
-        }
+        const measured = detailMap?.[topic];
+        scores[topic] = typeof measured === 'number' ? measured : null;
       }
 
       return {
@@ -197,7 +235,7 @@ export function MentorDashboardPage(): ReactElement {
         scores,
       };
     });
-  }, [activeStudent360, effectiveOverview, heatmapTopics, sampleMode]);
+  }, [activeStudent360, effectiveOverview, heatmapTopics]);
 
   const openStudent360 = (studentId: string): void => {
     setSelectedStudentId(studentId);
@@ -207,64 +245,67 @@ export function MentorDashboardPage(): ReactElement {
     const weakest = activeStudent360?.skills
       .slice()
       .sort((a, b) => a.masteryScore - b.masteryScore)[0];
-    if (weakest) {
-      setTargetSkillId(weakest.skillId);
-      setTargetMastery(Math.min(95, Math.max(65, Math.round(weakest.masteryScore + 25))));
-    }
+    const fallbackSkill =
+      weakest?.skillId ??
+      Object.keys(activeStudent360?.snapshot.skillMasteryMap ?? {})[0] ??
+      'dynamic-programming';
+    setTargetSkillId(fallbackSkill);
+    const baseline = weakest?.masteryScore ?? 0;
+    setTargetMastery(Math.min(95, Math.max(65, Math.round(baseline + 25))));
+    setPracticeSetTitle(`${fallbackSkill} Focused Mastery Practice`);
     setGuidanceNote('');
+    setInterventionNonce(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     setInterventionOpen(true);
   };
 
   const handleSaveIntervention = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!selectedStudentId) {
+    if (!selectedStudentId || !tenantId || !targetSkillId) {
       return;
     }
     setSubmittingIntervention(true);
-
-    const beforeMastery =
-      activeStudent360?.skills.find((s) => s.skillId === targetSkillId)
-        ?.masteryScore ??
-      activeStudent360?.snapshot.skillMasteryMap[targetSkillId] ??
-      0;
+    const trimmedTitle = practiceSetTitle.trim();
+    const trimmedNote = guidanceNote.trim();
+    const idemKey = buildInterventionIdempotencyKey({
+      tenantId,
+      studentId: selectedStudentId,
+      skillId: targetSkillId,
+      action: actionType,
+      practiceSetTitle: trimmedTitle,
+      guidanceNote: trimmedNote,
+      targetMastery,
+      sessionNonce: interventionNonce,
+    });
 
     try {
-      if (!sampleMode) {
-        await submitRecommendationOverride(
-          tenantId,
-          selectedStudentId,
+      await submitRecommendationOverride(
+        tenantId,
+        selectedStudentId,
+        targetSkillId,
+        {
+          action: actionType,
           targetSkillId,
-          {
-            action: actionType,
-            targetSkillId,
-            customTitle: practiceSetTitle.trim(),
-            reason: guidanceNote.trim(),
-          },
-          firebaseUser,
-        );
-        await queryClient.invalidateQueries({
+          customTitle: trimmedTitle,
+          practiceSetTitle: trimmedTitle,
+          reason: trimmedNote,
+          targetMastery,
+        },
+        idemKey,
+        firebaseUser,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({
           queryKey: ['student-360', tenantId, selectedStudentId],
-        });
-      }
-
-      const entry: InterventionLogEntry = {
-        id: `int-${Date.now()}`,
-        studentId: selectedStudentId,
-        skillId: targetSkillId,
-        action: actionType,
-        practiceSetTitle: practiceSetTitle.trim(),
-        guidanceNote: guidanceNote.trim(),
-        beforeMastery,
-        afterMastery: beforeMastery,
-        targetMastery,
-        createdAt: new Date().toISOString(),
-      };
-      setInterventionLogs((prev) => [entry, ...prev]);
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['student-interventions', tenantId, selectedStudentId],
+        }),
+      ]);
       setInterventionOpen(false);
       toast({
         variant: 'success',
-        title: 'Intervention Created',
-        description: `Assigned "${practiceSetTitle.trim()}" for ${targetSkillId}.`,
+        title: 'Intervention Persisted',
+        description: `Assigned "${trimmedTitle}" for ${targetSkillId}.`,
       });
     } catch (err: unknown) {
       toast({
@@ -279,9 +320,8 @@ export function MentorDashboardPage(): ReactElement {
   };
 
   const studentInterventions = useMemo(
-    () =>
-      interventionLogs.filter((l) => l.studentId === selectedStudentId),
-    [interventionLogs, selectedStudentId],
+    () => interventionsQuery.data ?? [],
+    [interventionsQuery.data],
   );
 
   return (
@@ -289,32 +329,52 @@ export function MentorDashboardPage(): ReactElement {
       title="Mentor Intervention Dashboard"
       subtitle="Monitor assigned students, inspect weak-topic heatmaps, and assign targeted Student 360 interventions"
       activeTenantId={tenantId}
+      availableTenants={activeMentorMemberships.map((m) => ({
+        id: m.tenantId,
+        name: m.tenantId,
+      }))}
       onTenantChange={(next) => {
-        setTenantId(next);
+        setSelectedTenantId(next);
         setSelectedStudentId(null);
       }}
     >
-      {overviewQuery.error && !sampleMode && (
-        <Card className="border-amber-200 bg-amber-50/70">
+      {!tenantId && (
+        <Card role="alert" className="border-red-200 bg-red-50/80">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="h-5 w-5 text-fc-danger shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-semibold text-red-900">
+                Active tenant membership required
+              </p>
+              <p className="text-xs text-red-800">
+                No active Mentor or College Coordinator membership was found for your account. Assigned student cohorts cannot be loaded without a verified active tenant.
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {overviewQuery.error && tenantId && (
+        <Card role="alert" className="border-red-200 bg-red-50/80">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-sm font-semibold text-amber-900">
-                Unable to reach live Mentor Overview API
+              <p className="text-sm font-semibold text-red-900">
+                Failed to load Mentor Overview from API
               </p>
-              <p className="text-xs text-amber-800">
+              <p className="text-xs text-red-800">
                 {overviewQuery.error instanceof Error
                   ? overviewQuery.error.message
-                  : 'Check backend API status or preview with sample mentor cohort.'}
+                  : 'Unable to fetch assigned students.'}
               </p>
             </div>
             <Button
               size="sm"
               variant="secondary"
               onClick={() => {
-                setSampleMode(true);
+                void overviewQuery.refetch();
               }}
             >
-              Load Sample Cohort
+              Retry
             </Button>
           </div>
         </Card>
@@ -512,33 +572,28 @@ export function MentorDashboardPage(): ReactElement {
           </div>
         </div>
 
-        <div className="overflow-x-auto border border-fc-border rounded-xl">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-fc-canvas text-slate-500 border-b border-fc-border">
-              <tr>
-                <th className="px-4 py-2.5 font-semibold">Student / Batch</th>
-                {heatmapTopics.map((topic) => (
-                  <th
-                    key={topic}
-                    className="px-3 py-2.5 font-semibold text-center whitespace-nowrap"
-                  >
-                    {topic}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-fc-border">
-              {heatmapRows.length === 0 ? (
+        {heatmapTopics.length === 0 || heatmapRows.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-fc-border bg-fc-canvas p-6 text-center text-xs text-slate-500">
+            No measured skill mastery scores materialized yet for this cohort.
+          </div>
+        ) : (
+          <div className="overflow-x-auto border border-fc-border rounded-xl">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-fc-canvas text-slate-500 border-b border-fc-border">
                 <tr>
-                  <td
-                    colSpan={heatmapTopics.length + 1}
-                    className="px-4 py-6 text-center text-slate-400"
-                  >
-                    No heatmap records available yet.
-                  </td>
+                  <th className="px-4 py-2.5 font-semibold">Student / Batch</th>
+                  {heatmapTopics.map((topic) => (
+                    <th
+                      key={topic}
+                      className="px-3 py-2.5 font-semibold text-center whitespace-nowrap"
+                    >
+                      {topic}
+                    </th>
+                  ))}
                 </tr>
-              ) : (
-                heatmapRows.map((row) => (
+              </thead>
+              <tbody className="divide-y divide-fc-border">
+                {heatmapRows.map((row) => (
                   <tr
                     key={row.studentId}
                     onClick={() => {
@@ -553,23 +608,32 @@ export function MentorDashboardPage(): ReactElement {
                       </p>
                     </td>
                     {heatmapTopics.map((topic) => {
-                      const val = row.scores[topic] ?? 0;
+                      const val = row.scores[topic] ?? null;
                       return (
                         <td key={topic} className="px-2 py-2 text-center">
-                          <span
-                            className={`inline-block min-w-14 rounded-lg border px-2.5 py-1 font-mono text-xs font-semibold ${heatmapCellClass(val)}`}
-                          >
-                            {val}%
-                          </span>
+                          {val === null ? (
+                            <span
+                              title="Not measured"
+                              className="inline-block min-w-14 rounded-lg border border-fc-border bg-slate-50 px-2.5 py-1 font-mono text-xs text-slate-400"
+                            >
+                              —
+                            </span>
+                          ) : (
+                            <span
+                              className={`inline-block min-w-14 rounded-lg border px-2.5 py-1 font-mono text-xs font-semibold ${heatmapCellClass(val)}`}
+                            >
+                              {val}%
+                            </span>
+                          )}
                         </td>
                       );
                     })}
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
 
       {/* Scoped Student 360 Slide-Over Drawer */}
@@ -625,7 +689,7 @@ export function MentorDashboardPage(): ReactElement {
               </div>
             </div>
 
-            {student360Query.isLoading && !sampleMode ? (
+            {student360Query.isLoading ? (
               <div className="rounded-xl border border-fc-border bg-fc-canvas p-8 text-center text-xs text-slate-500">
                 Loading Student 360 snapshot...
               </div>
@@ -756,9 +820,22 @@ export function MentorDashboardPage(): ReactElement {
                   <h3 className="font-display text-sm font-bold text-slate-900">
                     Intervention Tracker (Before / After Mastery)
                   </h3>
-                  {studentInterventions.length === 0 ? (
+                  {interventionsQuery.isLoading ? (
+                    <div className="rounded-xl border border-fc-border bg-fc-canvas p-4 text-xs text-slate-500">
+                      Loading persisted intervention history...
+                    </div>
+                  ) : interventionsQuery.isError ? (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700"
+                    >
+                      {interventionsQuery.error instanceof Error
+                        ? interventionsQuery.error.message
+                        : 'Unable to load persisted interventions.'}
+                    </div>
+                  ) : studentInterventions.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-fc-border p-4 text-xs text-slate-500">
-                      No interventions logged in this session yet. Click &ldquo;Create Intervention&rdquo; to assign a focused practice set.
+                      No interventions logged for this student yet. Click &ldquo;Create Intervention&rdquo; to assign a focused practice set.
                     </div>
                   ) : (
                     <div className="space-y-2.5">

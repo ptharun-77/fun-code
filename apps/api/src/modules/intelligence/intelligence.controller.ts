@@ -1,6 +1,7 @@
 import {
   type GrowthScoreBreakdown,
   type GrowthScoreConfig,
+  type MentorInterventionRecord,
   Role,
   type SkillNode,
   type SkillRecommendation,
@@ -28,6 +29,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
+import { Idempotent } from '../../common/interceptors/idempotency.interceptor';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import type { AppRequest } from '../../common/types/request-context';
 import {
@@ -122,13 +124,35 @@ export class IntelligenceController {
     );
   }
 
-  @Post('students/:studentId/recommendations/:skillId/override')
+  @Get('students/:studentId/interventions')
   @RequireTenant()
   @RequireRoles(Role.MENTOR, Role.COLLEGE_ADMIN, Role.COLLEGE_COORDINATOR)
   @RequirePermissions(Permission.MENTOR_GUIDE)
   @ApiHeader({ name: 'x-tenant-id', required: true })
   @ApiOperation({
-    summary: 'Pin, override, or dismiss a student recommendation with reason',
+    summary: 'List persisted mentor intervention history for a student with live mastery',
+  })
+  async listStudentInterventions(
+    @Req() request: AppRequest,
+    @Param('studentId') studentId: string,
+  ): Promise<MentorInterventionRecord[]> {
+    const { actorId, actorRole, tenantId } = this.requireActor(request);
+    return this.intelligenceService.listStudentInterventions(
+      tenantId,
+      studentId,
+      actorId,
+      actorRole,
+    );
+  }
+
+  @Post('students/:studentId/recommendations/:skillId/override')
+  @Idempotent()
+  @RequireTenant()
+  @RequireRoles(Role.MENTOR, Role.COLLEGE_ADMIN, Role.COLLEGE_COORDINATOR)
+  @RequirePermissions(Permission.MENTOR_GUIDE)
+  @ApiHeader({ name: 'x-tenant-id', required: true })
+  @ApiOperation({
+    summary: 'Pin, override, or dismiss a student recommendation with reason and persisted intervention log',
   })
   async overrideStudentRecommendation(
     @Req() request: AppRequest,
@@ -138,6 +162,7 @@ export class IntelligenceController {
     body: RecommendationOverrideInput,
   ): Promise<RecommendationOverrideRecord> {
     const { actorId, actorRole, tenantId, meta } = this.requireActor(request);
+    const idempotencyKey = request.header('idempotency-key')?.trim() || undefined;
     return this.intelligenceService.overrideStudentRecommendation(
       tenantId,
       studentId,
@@ -146,6 +171,7 @@ export class IntelligenceController {
       actorRole,
       body,
       meta,
+      idempotencyKey,
     );
   }
 
@@ -161,15 +187,12 @@ export class IntelligenceController {
         message: 'Authenticated user context is required',
       });
     }
-    const actorRole = request.tenantContext?.role ?? request.auth.globalRole;
-    const tenantId =
-      request.tenantContext?.tenantId ??
-      request.header('x-tenant-id')?.trim() ??
-      'platform';
-    if (!actorRole) {
+    const actorRole = request.tenantContext?.role;
+    const tenantId = request.tenantContext?.tenantId.trim() ?? '';
+    if (!actorRole || !tenantId) {
       throw new UnauthorizedException({
-        code: 'ROLE_REQUIRED',
-        message: 'Verified caller role is required',
+        code: 'TENANT_CONTEXT_REQUIRED',
+        message: 'Verified tenant role and tenant context are required',
       });
     }
     return {

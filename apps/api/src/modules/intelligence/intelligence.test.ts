@@ -403,5 +403,100 @@ describe('IntelligenceModule (Skill Graph, Growth Score & Recommendations)', () 
     );
     expect(overriddenRec?.recommendedSkillId).toBe('trees-graphs');
     expect(overriddenRec?.title).toBe('Guided Recursion to Trees');
+
+    // Persisted mentor intervention history + idempotency + cross-tenant isolation
+    store.seed('tenants', 'stanford', { id: 'stanford', status: 'ACTIVE' });
+    store.seed('tenants/stanford/students', 'stu-stanford', {
+      id: 'stu-stanford',
+      tenantId: 'stanford',
+      userId: 'stu-stanford',
+      registerNo: 'ST01',
+      email: 's@stanford.edu',
+      displayName: 'Stanford Student',
+      status: AccountStatus.ACTIVE,
+    });
+
+    await expect(
+      service.overrideStudentRecommendation(
+        'mit',
+        'stu-stanford',
+        'arrays-hashing',
+        'cadmin-1',
+        Role.COLLEGE_ADMIN,
+        { action: 'PIN', reason: 'Cross-tenant attempt should fail' },
+      ),
+    ).rejects.toThrow();
+
+    const firstIdem = await service.overrideStudentRecommendation(
+      'mit',
+      'stu-1',
+      'dynamic-programming',
+      'mentor-1',
+      Role.MENTOR,
+      {
+        action: 'PIN',
+        reason: 'Repeat drill with target mastery',
+        practiceSetTitle: 'DP Mastery Pack',
+        targetMastery: 82,
+      },
+      undefined,
+      'idem-mentor-1',
+    );
+    const replayIdem = await service.overrideStudentRecommendation(
+      'mit',
+      'stu-1',
+      'dynamic-programming',
+      'mentor-1',
+      Role.MENTOR,
+      {
+        action: 'PIN',
+        reason: 'Repeat drill with target mastery',
+        practiceSetTitle: 'DP Mastery Pack',
+        targetMastery: 82,
+      },
+      undefined,
+      'idem-mentor-1',
+    );
+    expect(replayIdem.interventionId).toBe(firstIdem.interventionId);
+
+    // Same idempotency key with different payload rejects with 409 Conflict
+    await expect(
+      service.overrideStudentRecommendation(
+        'mit',
+        'stu-1',
+        'dynamic-programming',
+        'mentor-1',
+        Role.MENTOR,
+        {
+          action: 'PIN',
+          reason: 'Modified guidance note',
+          practiceSetTitle: 'DP Mastery Pack',
+          targetMastery: 90,
+        },
+        undefined,
+        'idem-mentor-1',
+      ),
+    ).rejects.toThrow();
+
+    // Update live skill snapshot mastery and verify listStudentInterventions reflects live afterMastery
+    store.seed('users/stu-1/skillSnapshots', 'dynamic-programming', {
+      ...(snapshots[0] ?? {}),
+      masteryScore: 68,
+    });
+
+    const persisted = await service.listStudentInterventions(
+      'mit',
+      'stu-1',
+      'mentor-1',
+      Role.MENTOR,
+    );
+    const dpIntervention = persisted.find(
+      (item) => item.id === firstIdem.interventionId,
+    );
+    expect(dpIntervention).toBeDefined();
+    expect(dpIntervention?.practiceSetTitle).toBe('DP Mastery Pack');
+    expect(dpIntervention?.targetMastery).toBe(82);
+    expect(dpIntervention?.beforeMastery).toBe(25);
+    expect(dpIntervention?.afterMastery).toBe(68);
   });
 });

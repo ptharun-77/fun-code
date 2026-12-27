@@ -28,6 +28,8 @@ export const recommendationOverrideSchema = z
     reason: z.string().trim().min(3).max(500),
     targetSkillId: nonEmptyStringSchema.optional(),
     customTitle: z.string().trim().min(2).max(160).optional(),
+    practiceSetTitle: z.string().trim().min(2).max(160).optional(),
+    targetMastery: z.number().min(0).max(100).optional(),
   })
   .strict();
 

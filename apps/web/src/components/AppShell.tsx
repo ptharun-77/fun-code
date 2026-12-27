@@ -14,7 +14,11 @@ import {
 import type { ComponentType, ReactElement, ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { isGlobalAdminRole, resolveActiveTenantId } from '../lib/apiClient';
+import {
+  getActiveMemberships,
+  isGlobalAdminRole,
+  resolveActiveTenantId,
+} from '../lib/apiClient';
 import { useAppStore } from '../stores/useAppStore';
 
 interface NavItem {
@@ -48,25 +52,27 @@ export function AppShell({
   const navigate = useNavigate();
 
   const globalAdmin = isGlobalAdminRole(user);
+  const activeMemberships = getActiveMemberships(user, memberships);
   const resolvedTenantId = resolveActiveTenantId(
     user,
     memberships,
     activeTenantId,
   );
-  const activeMembership = memberships.find(
+  const activeMembership = activeMemberships.find(
     (m) => m.tenantId === resolvedTenantId,
   );
-  const effectiveRole = user?.globalRole ?? activeMembership?.role ?? Role.STUDENT;
+  const effectiveRole = globalAdmin
+    ? user?.globalRole ?? Role.PLATFORM_ADMIN
+    : activeMembership?.role ?? Role.STUDENT;
 
   const isAdminRole =
     globalAdmin ||
-    effectiveRole === Role.COLLEGE_ADMIN ||
-    effectiveRole === Role.COLLEGE_COORDINATOR;
+    activeMembership?.role === Role.COLLEGE_ADMIN ||
+    activeMembership?.role === Role.COLLEGE_COORDINATOR;
   const isMentorRole =
-    globalAdmin ||
-    effectiveRole === Role.MENTOR ||
-    effectiveRole === Role.COLLEGE_ADMIN ||
-    effectiveRole === Role.COLLEGE_COORDINATOR;
+    activeMembership?.role === Role.MENTOR ||
+    activeMembership?.role === Role.COLLEGE_ADMIN ||
+    activeMembership?.role === Role.COLLEGE_COORDINATOR;
 
   const navItems: NavItem[] = [
     {
@@ -98,16 +104,17 @@ export function AppShell({
       label: 'Audit Logs',
       icon: ClipboardList,
       visible:
-        globalAdmin || effectiveRole === Role.COLLEGE_ADMIN,
+        globalAdmin || activeMembership?.role === Role.COLLEGE_ADMIN,
     },
   ].filter((item) => item.visible);
 
   const tenantOptions =
     availableTenants && availableTenants.length > 0
       ? availableTenants
-      : resolvedTenantId
-        ? [{ id: resolvedTenantId, name: resolvedTenantId }]
-        : [];
+      : activeMemberships.map((m) => ({
+          id: m.tenantId,
+          name: m.tenantId,
+        }));
 
   return (
     <div className="min-h-screen bg-fc-canvas text-slate-900 flex">

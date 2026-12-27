@@ -3,7 +3,9 @@
 import {
   AccountStatus,
   DifficultyLevel,
+  type Membership,
   Role,
+  type User,
   Verdict,
 } from '@fun-code/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -16,29 +18,40 @@ import {
 } from '@testing-library/react';
 import type { User as FirebaseUser } from 'firebase/auth';
 import type { ReactNode } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ActiveRoleGuard } from '../../App';
 import { ToastProvider } from '../../contexts/ToastContext';
 import { MentorDashboardPage } from './MentorDashboardPage';
 
-const mockMentorAuth = {
+interface MockMentorAuthState {
+  firebaseUser: FirebaseUser | null;
+  user: User | null;
+  memberships: Membership[];
+  loading: boolean;
+  error: null;
+  refreshProfile: ReturnType<typeof vi.fn>;
+  signOut: ReturnType<typeof vi.fn>;
+}
+
+const defaultMentorAuth: MockMentorAuthState = {
   firebaseUser: {
     uid: 'mentor-1',
     getIdToken: vi.fn().mockResolvedValue('jwt-mentor'),
   } as unknown as FirebaseUser,
   user: {
     id: 'mentor-1',
-    email: 'mentor@mit.edu',
+    email: 'mentor@alpha.edu',
     displayName: 'Prof. Iyer',
     status: AccountStatus.ACTIVE,
-    defaultTenantId: 'mit-eng',
+    defaultTenantId: 'tenant-alpha',
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
   },
   memberships: [
     {
       id: 'mem-m1',
-      tenantId: 'mit-eng',
+      tenantId: 'tenant-alpha',
       userId: 'mentor-1',
       role: Role.MENTOR,
       status: AccountStatus.ACTIVE,
@@ -52,33 +65,152 @@ const mockMentorAuth = {
   signOut: vi.fn(),
 };
 
+let mockMentorAuth: MockMentorAuthState = { ...defaultMentorAuth };
+
 vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => mockMentorAuth,
 }));
 
-function renderMentor(ui: ReactNode) {
+function setMentorAuth(overrides: Partial<MockMentorAuthState>): void {
+  mockMentorAuth = {
+    ...defaultMentorAuth,
+    ...overrides,
+    refreshProfile: vi.fn(),
+    signOut: vi.fn(),
+  };
+}
+
+function renderMentor(ui: ReactNode, initialPath = '/') {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={qc}>
       <ToastProvider>
-        <MemoryRouter>{ui}</MemoryRouter>
+        <MemoryRouter initialEntries={[initialPath]}>{ui}</MemoryRouter>
       </ToastProvider>
     </QueryClientProvider>,
   );
 }
 
-describe('MentorDashboardPage (S4)', () => {
+describe('MentorDashboardPage & Role Guards (PR #9 Review Fixes)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    setMentorAuth({});
   });
 
   afterEach(() => {
     cleanup();
   });
 
-  it('renders assigned students table, weak-topic heatmap, Student 360 slide-over, and Create Intervention workflow', async () => {
+  it('enforces Mentor role guards (denies STUDENT, suspended MENTOR, and global-only PLATFORM_ADMIN without tenant role)', () => {
+    setMentorAuth({
+      user: {
+        id: 'padmin-only',
+        email: 'pa@io',
+        displayName: 'Platform Admin',
+        status: AccountStatus.ACTIVE,
+        globalRole: Role.PLATFORM_ADMIN,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      memberships: [],
+    });
+
+    const { unmount } = renderMentor(
+      <Routes>
+        <Route
+          path="/mentor/dashboard"
+          element={
+            <ActiveRoleGuard
+              scope="tenant"
+              allowedRoles={[
+                Role.COLLEGE_ADMIN,
+                Role.COLLEGE_COORDINATOR,
+                Role.MENTOR,
+              ]}
+            >
+              <div>Mentor Allowed</div>
+            </ActiveRoleGuard>
+          }
+        />
+      </Routes>,
+      '/mentor/dashboard',
+    );
+    expect(screen.queryByText('Mentor Allowed')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('Access Denied');
+    unmount();
+
+    setMentorAuth({
+      memberships: [
+        {
+          id: 'mem-susp',
+          tenantId: 'tenant-alpha',
+          userId: 'mentor-1',
+          role: Role.MENTOR,
+          status: AccountStatus.SUSPENDED,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+    renderMentor(
+      <Routes>
+        <Route
+          path="/mentor/dashboard"
+          element={
+            <ActiveRoleGuard
+              scope="tenant"
+              allowedRoles={[
+                Role.COLLEGE_ADMIN,
+                Role.COLLEGE_COORDINATOR,
+                Role.MENTOR,
+              ]}
+            >
+              <div>Mentor Allowed</div>
+            </ActiveRoleGuard>
+          }
+        />
+      </Routes>,
+      '/mentor/dashboard',
+    );
+    expect(screen.queryByText('Mentor Allowed')).toBeNull();
+  });
+
+  it('requires active tenant membership on MentorDashboardPage without mit fallback and handles API error cleanly', async () => {
+    setMentorAuth({
+      user: {
+        id: 'mentor-none',
+        email: 'm@none.edu',
+        displayName: 'No Tenant Mentor',
+        status: AccountStatus.ACTIVE,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      memberships: [],
+    });
+
+    const { unmount } = renderMentor(<MentorDashboardPage />);
+    expect(screen.getByText('Active tenant membership required')).toBeTruthy();
+    unmount();
+
+    // Error state shows explicit API error without sample cohort fallback
+    setMentorAuth({});
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ message: 'Analytics unavailable' }), {
+        status: 503,
+      }),
+    );
+    renderMentor(<MentorDashboardPage />);
+    await waitFor(() => {
+      expect(screen.getByText('Failed to load Mentor Overview from API')).toBeTruthy();
+    });
+    expect(screen.queryByText('Arjun Menon')).toBeNull();
+  });
+
+  it('renders real measured heatmap cells without synthetic scores, loads persisted interventions, and sends Idempotency-Key + targetMastery on Create Intervention', async () => {
+    let persistedInterventions: Array<Record<string, unknown>> = [];
+
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation((input, init) => {
@@ -92,7 +224,7 @@ describe('MentorDashboardPage (S4)', () => {
           return Promise.resolve(
             new Response(
               JSON.stringify({
-                tenantId: 'mit-eng',
+                tenantId: 'tenant-alpha',
                 mentorUid: 'mentor-1',
                 totalAssignedStudents: 2,
                 summaryCounts: { HEALTHY: 1, ATTENTION: 0, CRITICAL: 1 },
@@ -107,6 +239,10 @@ describe('MentorDashboardPage (S4)', () => {
                     evidenceCount: 10,
                     healthState: 'CRITICAL',
                     reasons: ['3 failed attempts on DP'],
+                    skillMasteryMap: {
+                      'dynamic-programming': 28,
+                      'arrays-hashing': 76,
+                    },
                     lastActiveAt: '2026-12-22T10:00:00.000Z',
                   },
                   {
@@ -119,6 +255,9 @@ describe('MentorDashboardPage (S4)', () => {
                     evidenceCount: 15,
                     healthState: 'HEALTHY',
                     reasons: ['Consistent 14-day practice streak'],
+                    skillMasteryMap: {
+                      'arrays-hashing': 92,
+                    },
                     lastActiveAt: '2026-12-24T10:00:00.000Z',
                   },
                 ],
@@ -131,12 +270,12 @@ describe('MentorDashboardPage (S4)', () => {
           return Promise.resolve(
             new Response(
               JSON.stringify({
-                tenantId: 'mit-eng',
+                tenantId: 'tenant-alpha',
                 studentId: 'stu-arjun',
                 materialized: true,
                 snapshot: {
                   id: 'stu-arjun',
-                  tenantId: 'mit-eng',
+                  tenantId: 'tenant-alpha',
                   userId: 'stu-arjun',
                   displayName: 'Arjun Menon',
                   batchId: 'CSE-2026',
@@ -191,7 +330,7 @@ describe('MentorDashboardPage (S4)', () => {
                   {
                     id: 'dynamic-programming',
                     userId: 'stu-arjun',
-                    tenantId: 'mit-eng',
+                    tenantId: 'tenant-alpha',
                     skillId: 'dynamic-programming',
                     masteryScore: 28,
                     confidence: 'HIGH',
@@ -231,9 +370,45 @@ describe('MentorDashboardPage (S4)', () => {
           );
         }
         if (
+          url.includes('/api/v1/intelligence/students/stu-arjun/interventions')
+        ) {
+          return Promise.resolve(
+            new Response(JSON.stringify(persistedInterventions), {
+              status: 200,
+            }),
+          );
+        }
+        if (
           url.includes('/api/v1/intelligence/students/stu-arjun/recommendations/') &&
           init?.method === 'POST'
         ) {
+          const headers = (init.headers ?? {}) as Record<string, string>;
+          expect(headers['Idempotency-Key']).toBeTruthy();
+          const rawBody = typeof init.body === 'string' ? init.body : '{}';
+          const body = JSON.parse(rawBody) as {
+            reason: string;
+            practiceSetTitle: string;
+            targetMastery: number;
+          };
+          expect(body.targetMastery).toBeGreaterThan(0);
+          persistedInterventions = [
+            {
+              id: 'int-100',
+              tenantId: 'tenant-alpha',
+              studentId: 'stu-arjun',
+              skillId: 'dynamic-programming',
+              action: 'PIN',
+              practiceSetTitle: body.practiceSetTitle,
+              guidanceNote: body.reason,
+              beforeMastery: 28,
+              afterMastery: 28,
+              targetMastery: body.targetMastery,
+              createdBy: 'mentor-1',
+              createdByRole: Role.MENTOR,
+              createdAt: '2026-12-27T00:00:00.000Z',
+              updatedAt: '2026-12-27T00:00:00.000Z',
+            },
+          ];
           return Promise.resolve(
             new Response(JSON.stringify({ id: 'ovr-1', action: 'PIN' }), {
               status: 201,
@@ -252,8 +427,9 @@ describe('MentorDashboardPage (S4)', () => {
     });
     expect(screen.getByText('3 failed attempts on DP')).toBeTruthy();
     expect(screen.getByText('Weak-Topic Heatmap Matrix')).toBeTruthy();
+    // Unmeasured DP topic for Kavya renders '—' rather than a synthetic estimate
+    expect(screen.getByTitle('Not measured')).toBeTruthy();
 
-    // Click student row to open Student 360 slide-over
     const studentCell = screen.getAllByText('Arjun Menon')[0];
     if (!studentCell) {
       throw new Error('Expected Arjun Menon row to be rendered');
@@ -265,7 +441,6 @@ describe('MentorDashboardPage (S4)', () => {
       expect(screen.getByText('Reinforce 1D DP State Transitions')).toBeTruthy();
     });
 
-    // Open Create Intervention modal & submit
     fireEvent.click(
       screen.getByRole('button', { name: /Create Intervention/i }),
     );

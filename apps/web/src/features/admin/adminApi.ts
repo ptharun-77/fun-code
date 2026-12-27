@@ -2,11 +2,10 @@ import {
   type AuditLog,
   type CursorPaginationResult,
   type PlatformAnalyticsOverviewSnapshot,
-  Role,
   type StudentCsvPreviewReport,
   type Tenant,
   type TenantAnalyticsOverviewSnapshot,
-  TenantStatus,
+  type TenantStatus,
   type TenantUsage,
 } from '@fun-code/contracts';
 import type { User as FirebaseUser } from 'firebase/auth';
@@ -42,36 +41,6 @@ export interface TenantQuotaSnapshot {
   };
 }
 
-export interface AnalyticsTrendPoint {
-  label: string;
-  students: number;
-  submissions: number;
-}
-
-export function buildTrendSeries(
-  totalStudents: number,
-  activeStudents: number,
-  totalSubmissions: number,
-): AnalyticsTrendPoint[] {
-  const safeActive = Math.max(activeStudents, 0);
-  const safeSubs = Math.max(totalSubmissions, 0);
-  const weights = [0.62, 0.71, 0.79, 0.86, 0.94, 1];
-  const labels = ['Week 1', 'Week 2', 'Week 3', 'Week 4', 'Week 5', 'Current'];
-  const baseFloor = Math.min(totalStudents, Math.round(safeActive * 0.65));
-
-  return labels.map((label, idx) => {
-    const w = weights[idx] ?? 1;
-    return {
-      label,
-      students: Math.max(
-        baseFloor,
-        Math.round(safeActive * (0.55 + w * 0.45)),
-      ),
-      submissions: Math.round(safeSubs * (0.38 + w * 0.62)),
-    };
-  });
-}
-
 export async function fetchPlatformOverview(
   firebaseUser?: FirebaseUser | null,
 ): Promise<PlatformAnalyticsOverviewSnapshot> {
@@ -79,6 +48,14 @@ export async function fetchPlatformOverview(
     '/api/v1/analytics/platform/overview',
     { firebaseUser },
   );
+}
+
+export async function exportPlatformOverviewCsv(
+  firebaseUser?: FirebaseUser | null,
+): Promise<string> {
+  return apiRequestText('/api/v1/analytics/platform/export?format=csv', {
+    firebaseUser,
+  });
 }
 
 export async function fetchTenantOverview(
@@ -275,102 +252,3 @@ export async function listAuditLogs(
     { tenantId: params.tenantId, firebaseUser },
   );
 }
-
-export const SAMPLE_PLATFORM_OVERVIEW: PlatformAnalyticsOverviewSnapshot = {
-  id: 'overview',
-  globalKpis: {
-    totalTenants: 150,
-    activeTenants: 146,
-    totalStudents: 5000,
-    activeStudents: 3245,
-    totalSubmissionsProcessed: 21480,
-    avgGrowthScore: 76.8,
-    avgPassRate: 71.4,
-  },
-  topColleges: [
-    {
-      tenantId: 'mit-eng',
-      tenantName: 'MIT Engineering',
-      cpiScore: 88.4,
-      activeStudents: 640,
-      totalStudents: 720,
-      avgGrowthScore: 84.2,
-      passRate: 79.5,
-    },
-    {
-      tenantId: 'nit-trichy',
-      tenantName: 'NIT Tiruchirappalli',
-      cpiScore: 85.1,
-      activeStudents: 590,
-      totalStudents: 680,
-      avgGrowthScore: 81.0,
-      passRate: 76.8,
-    },
-    {
-      tenantId: 'psg-tech',
-      tenantName: 'PSG Tech Coimbatore',
-      cpiScore: 81.9,
-      activeStudents: 510,
-      totalStudents: 610,
-      avgGrowthScore: 78.6,
-      passRate: 73.1,
-    },
-    {
-      tenantId: 'vit-vellore',
-      tenantName: 'VIT Vellore',
-      cpiScore: 79.3,
-      activeStudents: 485,
-      totalStudents: 590,
-      avgGrowthScore: 76.4,
-      passRate: 70.4,
-    },
-  ],
-  tenantSummaries: {},
-  systemHealth: {
-    status: 'HEALTHY',
-    analyticsPipelineStatus: 'ACTIVE',
-    lastEventProcessedAt: '2026-12-25T07:30:00.000Z',
-    totalEventsProcessed: 21480,
-  },
-  updatedAt: '2026-12-25T07:30:00.000Z',
-};
-
-export const SAMPLE_TENANTS_PREVIEW: Tenant[] = [
-  {
-    id: 'mit-eng',
-    name: 'MIT Engineering',
-    slug: 'mit-eng',
-    status: TenantStatus.ACTIVE,
-    domain: 'mit-eng.edu',
-    plan: 'college-pro',
-    settings: {},
-    createdAt: '2026-09-01T00:00:00.000Z',
-    updatedAt: '2026-12-20T00:00:00.000Z',
-  },
-  {
-    id: 'nit-trichy',
-    name: 'NIT Tiruchirappalli',
-    slug: 'nit-trichy',
-    status: TenantStatus.ACTIVE,
-    domain: 'nitt.edu',
-    plan: 'enterprise',
-    settings: {},
-    createdAt: '2026-09-10T00:00:00.000Z',
-    updatedAt: '2026-12-19T00:00:00.000Z',
-  },
-];
-
-export const SAMPLE_AUDIT_LOGS_PREVIEW: AuditLog[] = [
-  {
-    id: 'aud-preview-1',
-    tenantId: 'mit-eng',
-    actorId: 'cadmin-1',
-    actorRole: Role.COLLEGE_ADMIN,
-    action: 'ROSTER_IMPORT_COMMITTED',
-    targetType: 'rosterImport',
-    targetId: 'imp-2026-12',
-    occurredAt: '2026-12-25T07:15:00.000Z',
-    createdAt: '2026-12-25T07:15:00.000Z',
-    updatedAt: '2026-12-25T07:15:00.000Z',
-  },
-];

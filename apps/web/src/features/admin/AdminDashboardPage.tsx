@@ -1,12 +1,14 @@
-import type {
-  PlatformAnalyticsOverviewSnapshot,
-  Tenant,
-  TenantAnalyticsOverviewSnapshot,
+import {
+  type PlatformAnalyticsOverviewSnapshot,
+  Role,
+  type Tenant,
+  type TenantAnalyticsOverviewSnapshot,
 } from '@fun-code/contracts';
 import { Badge, Button, Card } from '@fun-code/ui';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
+  AlertCircle,
   Award,
   Building2,
   Code2,
@@ -30,16 +32,30 @@ import {
 import { AppShell } from '../../components/AppShell';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import { isGlobalAdminRole, resolveActiveTenantId } from '../../lib/apiClient';
+import {
+  getActiveMemberships,
+  isGlobalAdminRole,
+  resolveActiveTenantIdForRoles,
+} from '../../lib/apiClient';
 import { downloadCsvFile } from '../../lib/csv';
 import {
-  buildTrendSeries,
+  exportPlatformOverviewCsv,
   exportTenantOverviewCsv,
   fetchPlatformOverview,
   fetchTenantOverview,
   listTenants,
-  SAMPLE_PLATFORM_OVERVIEW,
 } from './adminApi';
+
+const ADMIN_DASHBOARD_ROLES = [
+  Role.COLLEGE_ADMIN,
+  Role.COLLEGE_COORDINATOR,
+] as const;
+
+interface AnalyticsChartPoint {
+  label: string;
+  primary: number;
+  secondary: number;
+}
 
 function formatCount(value: number): string {
   return value.toLocaleString('en-US');
@@ -87,40 +103,65 @@ export function AdminDashboardPage(): ReactElement {
   const { toast } = useToast();
   const globalAdmin = isGlobalAdminRole(user);
 
-  const defaultTenantId = resolveActiveTenantId(user, memberships);
+  const activeAdminMemberships = useMemo(
+    () =>
+      getActiveMemberships(user, memberships).filter((m) =>
+        (ADMIN_DASHBOARD_ROLES as readonly Role[]).includes(m.role),
+      ),
+    [memberships, user],
+  );
+
+  const defaultTenantId = resolveActiveTenantIdForRoles(
+    user,
+    memberships,
+    ADMIN_DASHBOARD_ROLES,
+  );
   const [selectedScope, setSelectedScope] = useState<string>(
     globalAdmin ? '__platform__' : (defaultTenantId ?? ''),
   );
-  const [sampleMode, setSampleMode] = useState(false);
 
   const tenantsQuery = useQuery({
     queryKey: ['admin-tenants-list'],
     queryFn: () => listTenants({ limit: 50 }, firebaseUser),
-    enabled: Boolean(firebaseUser) && !sampleMode,
+    enabled: globalAdmin && Boolean(firebaseUser),
     retry: false,
   });
 
   const isPlatformScope = globalAdmin && selectedScope === '__platform__';
-  const activeTenantId = isPlatformScope
-    ? null
-    : selectedScope || defaultTenantId;
+
+  const activeTenantId = useMemo(() => {
+    if (isPlatformScope) {
+      return null;
+    }
+    const candidate = selectedScope.trim() || defaultTenantId || '';
+    if (!candidate) {
+      return null;
+    }
+    if (globalAdmin) {
+      return candidate;
+    }
+    return activeAdminMemberships.some((m) => m.tenantId === candidate)
+      ? candidate
+      : null;
+  }, [
+    activeAdminMemberships,
+    defaultTenantId,
+    globalAdmin,
+    isPlatformScope,
+    selectedScope,
+  ]);
 
   const platformQuery = useQuery<PlatformAnalyticsOverviewSnapshot>({
     queryKey: ['analytics-platform-overview'],
     queryFn: () => fetchPlatformOverview(firebaseUser),
-    enabled: isPlatformScope && Boolean(firebaseUser) && !sampleMode,
+    enabled: isPlatformScope && Boolean(firebaseUser),
     retry: false,
   });
 
   const tenantQuery = useQuery<TenantAnalyticsOverviewSnapshot>({
     queryKey: ['analytics-tenant-overview', activeTenantId],
-    queryFn: () =>
-      fetchTenantOverview(activeTenantId ?? '', firebaseUser),
-    enabled:
-      !isPlatformScope &&
-      Boolean(activeTenantId) &&
-      Boolean(firebaseUser) &&
-      !sampleMode,
+    queryFn: () => fetchTenantOverview(activeTenantId ?? '', firebaseUser),
+    enabled: !isPlatformScope && Boolean(activeTenantId) && Boolean(firebaseUser),
     retry: false,
   });
 
@@ -129,14 +170,13 @@ export function AdminDashboardPage(): ReactElement {
     ? platformQuery.isLoading
     : tenantQuery.isLoading;
 
-  const effectivePlatform: PlatformAnalyticsOverviewSnapshot | null = sampleMode
-    ? SAMPLE_PLATFORM_OVERVIEW
-    : (platformQuery.data ?? null);
+  const effectivePlatform: PlatformAnalyticsOverviewSnapshot | null =
+    platformQuery.data ?? null;
   const effectiveTenant: TenantAnalyticsOverviewSnapshot | null =
     tenantQuery.data ?? null;
 
   const kpis = useMemo(() => {
-    if (isPlatformScope || sampleMode) {
+    if (isPlatformScope) {
       const p = effectivePlatform;
       const totalStudents = p?.globalKpis.totalStudents ?? 0;
       const activeStudents = p?.globalKpis.activeStudents ?? 0;
@@ -179,20 +219,92 @@ export function AdminDashboardPage(): ReactElement {
       submissions: totalSubs,
       passRate,
     };
-  }, [effectivePlatform, effectiveTenant, isPlatformScope, sampleMode]);
+  }, [effectivePlatform, effectiveTenant, isPlatformScope]);
 
-  const chartData = useMemo(
-    () =>
-      buildTrendSeries(
-        kpis.totalStudents,
-        kpis.activeStudents,
-        kpis.submissions,
-      ),
-    [kpis.activeStudents, kpis.submissions, kpis.totalStudents],
-  );
+  const chartSeriesMeta = useMemo<{
+    points: AnalyticsChartPoint[];
+    primaryLabel: string;
+    secondaryLabel: string;
+    heading: string;
+    subtitle: string;
+  }>(() => {
+    if (isPlatformScope) {
+      const colleges =
+        effectivePlatform?.topColleges && effectivePlatform.topColleges.length > 0
+          ? effectivePlatform.topColleges
+          : Object.values(effectivePlatform?.tenantSummaries ?? {});
+      return {
+        heading: 'Platform Cohort Comparison',
+        subtitle:
+          'Measured active vs enrolled students per college (current snapshot; multi-period history not yet collected)',
+        primaryLabel: 'Active Students',
+        secondaryLabel: 'Total Students',
+        points: colleges.map((c) => ({
+          label: c.tenantName,
+          primary: c.activeStudents,
+          secondary: c.totalStudents,
+        })),
+      };
+    }
+
+    if (!effectiveTenant) {
+      return {
+        heading: 'Cohort Skill & Learner Breakdown',
+        subtitle:
+          'Measured cohort telemetry (multi-period historical series not yet collected)',
+        primaryLabel: 'Learners',
+        secondaryLabel: 'Avg Mastery (%)',
+        points: [],
+      };
+    }
+
+    const batchEntries = Object.entries(effectiveTenant.batchHeatmaps);
+    if (batchEntries.length > 0) {
+      return {
+        heading: 'Batch Mastery & Learner Breakdown',
+        subtitle:
+          'Measured learners vs average mastery per batch (current snapshot; multi-period history not yet collected)',
+        primaryLabel: 'Active Learners',
+        secondaryLabel: 'Avg Mastery (%)',
+        points: batchEntries.map(([batchId, skillMap]) => {
+          const cells = Object.values(skillMap);
+          const avgMastery =
+            cells.length > 0
+              ? Math.round(
+                  (cells.reduce((acc, c) => acc + c.avgMastery, 0) /
+                    cells.length) *
+                    10,
+                ) / 10
+              : 0;
+          const learners = cells.reduce(
+            (max, c) => Math.max(max, c.learnerCount),
+            0,
+          );
+          return {
+            label: batchId,
+            primary: learners,
+            secondary: avgMastery,
+          };
+        }),
+      };
+    }
+
+    return {
+      heading: 'Skill Gap & Learner Breakdown',
+      subtitle:
+        'Measured learners vs average mastery per skill (current snapshot; multi-period history not yet collected)',
+      primaryLabel: 'Learners',
+      secondaryLabel: 'Avg Mastery (%)',
+      points: effectiveTenant.skillGapHeatmap.map((entry) => ({
+        label: entry.skillId,
+        primary: entry.learnerCount,
+        secondary: entry.avgMastery,
+      })),
+    };
+  }, [effectivePlatform, effectiveTenant, isPlatformScope]);
 
   const rankedItems: RankedInstitutionItem[] = useMemo(() => {
-    if (isPlatformScope || sampleMode) {
+    if (isPlatformScope) {
       return (effectivePlatform?.topColleges ?? []).map((college) => ({
         id: college.tenantId,
         name: college.tenantName,
@@ -229,47 +341,62 @@ export function AdminDashboardPage(): ReactElement {
         };
       })
       .sort((a, b) => b.score - a.score);
-  }, [effectivePlatform, effectiveTenant, isPlatformScope, sampleMode]);
+  }, [effectivePlatform, effectiveTenant, isPlatformScope]);
 
   const scopeOptions: Array<{ id: string; name: string }> = useMemo(() => {
     const options: Array<{ id: string; name: string }> = [];
     if (globalAdmin) {
       options.push({ id: '__platform__', name: 'All Colleges (Platform)' });
+      const fetchedTenants: Tenant[] = tenantsQuery.data?.items ?? [];
+      for (const t of fetchedTenants) {
+        options.push({ id: t.id, name: t.name });
+      }
+      return options;
     }
-    const fetchedTenants: Tenant[] = tenantsQuery.data?.items ?? [];
-    for (const t of fetchedTenants) {
-      options.push({ id: t.id, name: t.name });
-    }
-    if (options.length === 0 && defaultTenantId) {
-      options.push({ id: defaultTenantId, name: defaultTenantId });
+
+    for (const m of activeAdminMemberships) {
+      options.push({ id: m.tenantId, name: m.tenantId });
     }
     return options;
-  }, [defaultTenantId, globalAdmin, tenantsQuery.data]);
+  }, [activeAdminMemberships, globalAdmin, tenantsQuery.data]);
+
+  const missingTenantContext = !isPlatformScope && !activeTenantId;
 
   const handleExportCsv = async (): Promise<void> => {
-    const targetTenant = activeTenantId ?? defaultTenantId;
-    if (!targetTenant) {
-      toast({
-        variant: 'warning',
-        title: 'Select a tenant',
-        description: 'Choose a specific college tenant to export its CSV report.',
-      });
-      return;
-    }
     try {
-      const csv = await exportTenantOverviewCsv(targetTenant, firebaseUser);
-      downloadCsvFile(`tenant-${targetTenant}-analytics.csv`, csv);
+      if (isPlatformScope) {
+        const csv = await exportPlatformOverviewCsv(firebaseUser);
+        downloadCsvFile('platform-analytics.csv', csv);
+        toast({
+          variant: 'success',
+          title: 'Platform CSV Exported',
+          description: 'Downloaded global platform analytics snapshot.',
+        });
+        return;
+      }
+
+      if (!activeTenantId) {
+        toast({
+          variant: 'warning',
+          title: 'Active tenant required',
+          description: 'No verified active tenant membership is available for export.',
+        });
+        return;
+      }
+
+      const csv = await exportTenantOverviewCsv(activeTenantId, firebaseUser);
+      downloadCsvFile(`tenant-${activeTenantId}-analytics.csv`, csv);
       toast({
         variant: 'success',
         title: 'CSV Exported',
-        description: `Downloaded analytics snapshot for ${targetTenant}.`,
+        description: `Downloaded analytics snapshot for ${activeTenantId}.`,
       });
     } catch (err: unknown) {
       toast({
         variant: 'error',
         title: 'Export Failed',
         description:
-          err instanceof Error ? err.message : 'Unable to export tenant CSV.',
+          err instanceof Error ? err.message : 'Unable to export analytics CSV.',
       });
     }
   };
@@ -281,10 +408,9 @@ export function AdminDashboardPage(): ReactElement {
           ? 'Platform Analytics Dashboard'
           : 'College Analytics Dashboard'
       }
-      subtitle="Materialized KPI snapshots, 30-day active trends, and normalized Performance Index"
-      activeTenantId={selectedScope}
+      subtitle="Materialized KPI snapshots, 30-day active counts, and normalized Performance Index"
+      activeTenantId={isPlatformScope ? '__platform__' : (activeTenantId ?? '')}
       onTenantChange={(next) => {
-        setSampleMode(false);
         setSelectedScope(next);
       }}
       availableTenants={scopeOptions}
@@ -293,11 +419,11 @@ export function AdminDashboardPage(): ReactElement {
           <Button
             variant="ghost"
             size="sm"
+            disabled={missingTenantContext}
             onClick={() => {
-              setSampleMode(false);
               if (isPlatformScope) {
                 void platformQuery.refetch();
-              } else {
+              } else if (activeTenantId) {
                 void tenantQuery.refetch();
               }
             }}
@@ -308,6 +434,7 @@ export function AdminDashboardPage(): ReactElement {
           <Button
             variant="secondary"
             size="sm"
+            disabled={missingTenantContext}
             onClick={() => {
               void handleExportCsv();
             }}
@@ -318,47 +445,50 @@ export function AdminDashboardPage(): ReactElement {
         </div>
       }
     >
-      {activeError && !sampleMode && (
-        <Card className="border-amber-200 bg-amber-50/70">
+      {missingTenantContext && (
+        <Card role="alert" className="border-red-200 bg-red-50/80">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="h-5 w-5 text-fc-danger shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-semibold text-red-900">
+                Active tenant membership required
+              </p>
+              <p className="text-xs text-red-800">
+                No active College Admin or Coordinator membership was found for your account. Analytics remain unavailable until a tenant membership is active.
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {activeError && !missingTenantContext && (
+        <Card role="alert" className="border-red-200 bg-red-50/80">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <p className="text-sm font-semibold text-amber-900">
-                Unable to reach live analytics API
+              <p className="text-sm font-semibold text-red-900">
+                Failed to load live analytics from API
               </p>
-              <p className="text-xs text-amber-800">
+              <p className="text-xs text-red-800">
                 {activeError instanceof Error
                   ? activeError.message
-                  : 'Verify the API server is running or inspect with sample telemetry.'}
+                  : 'Unable to reach analytics service.'}
               </p>
             </div>
             <Button
               variant="secondary"
               size="sm"
               onClick={() => {
-                setSampleMode(true);
+                if (isPlatformScope) {
+                  void platformQuery.refetch();
+                } else {
+                  void tenantQuery.refetch();
+                }
               }}
             >
-              Load Sample Preview
+              Retry
             </Button>
           </div>
         </Card>
-      )}
-
-      {sampleMode && (
-        <div className="flex items-center justify-between rounded-xl border border-indigo-200 bg-fc-primary-soft px-4 py-2 text-xs text-fc-primary">
-          <span>
-            Preview Mode: Showing sample Platform Analytics telemetry (API offline).
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setSampleMode(false);
-            }}
-            className="font-semibold underline"
-          >
-            Switch back to Live API
-          </button>
-        </div>
       )}
 
       {/* Top 4 KPI Cards */}
@@ -372,7 +502,7 @@ export function AdminDashboardPage(): ReactElement {
               Total Students
             </p>
             <p className="font-display text-3xl font-bold text-slate-900">
-              {activeLoading && !sampleMode ? '—' : formatCount(kpis.totalStudents)}
+              {activeLoading ? '—' : formatCount(kpis.totalStudents)}
             </p>
             <Badge variant="success">
               <TrendingUp className="h-3 w-3" />
@@ -390,7 +520,7 @@ export function AdminDashboardPage(): ReactElement {
               Active Students
             </p>
             <p className="font-display text-3xl font-bold text-slate-900">
-              {activeLoading && !sampleMode ? '—' : formatCount(kpis.activeStudents)}
+              {activeLoading ? '—' : formatCount(kpis.activeStudents)}
             </p>
             <Badge variant="sky">{kpis.activePct}% active (30d)</Badge>
           </div>
@@ -405,7 +535,7 @@ export function AdminDashboardPage(): ReactElement {
               {kpis.thirdLabel}
             </p>
             <p className="font-display text-3xl font-bold text-slate-900">
-              {activeLoading && !sampleMode ? '—' : formatCount(kpis.thirdCount)}
+              {activeLoading ? '—' : formatCount(kpis.thirdCount)}
             </p>
             <Badge variant="indigo">{kpis.thirdDetail}</Badge>
           </div>
@@ -420,7 +550,7 @@ export function AdminDashboardPage(): ReactElement {
               Submissions
             </p>
             <p className="font-display text-3xl font-bold text-slate-900">
-              {activeLoading && !sampleMode ? '—' : formatCount(kpis.submissions)}
+              {activeLoading ? '—' : formatCount(kpis.submissions)}
             </p>
             <Badge variant="warning">{kpis.passRate}% pass rate</Badge>
           </div>
@@ -430,80 +560,89 @@ export function AdminDashboardPage(): ReactElement {
         </Card>
       </section>
 
-      {/* Bottom Split: Dual-Line Chart (Left) & Top Ranked Card (Right) */}
+      {/* Bottom Split: Measured Breakdown Chart (Left) & Top Ranked Card (Right) */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <Card className="lg:col-span-7 flex flex-col justify-between space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
-                {isPlatformScope
-                  ? 'Platform Analytics'
-                  : 'Tenant Activity Analytics'}
+                {chartSeriesMeta.heading}
               </h2>
               <p className="text-xs text-slate-500">
-                Students vs Submissions trajectory
+                {chartSeriesMeta.subtitle}
               </p>
             </div>
-            <Badge variant="indigo">Last 6 Intervals</Badge>
+            <Badge variant="indigo">Measured Snapshot</Badge>
           </div>
 
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart
-                data={chartData}
-                margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#ECEEF8" />
-                <XAxis
-                  dataKey="label"
-                  tick={{ fill: '#64748B', fontSize: 12 }}
-                  axisLine={{ stroke: '#ECEEF8' }}
-                  tickLine={false}
-                />
-                <YAxis
-                  yAxisId="left"
-                  tick={{ fill: '#6C5CE7', fontSize: 12 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <YAxis
-                  yAxisId="right"
-                  orientation="right"
-                  tick={{ fill: '#38BDF8', fontSize: 12 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip
-                  contentStyle={{
-                    borderRadius: '12px',
-                    borderColor: '#ECEEF8',
-                    boxShadow: '0 4px 20px -2px rgba(108, 92, 231, 0.12)',
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                <Line
-                  yAxisId="left"
-                  type="monotone"
-                  dataKey="students"
-                  name="Students"
-                  stroke="#6C5CE7"
-                  strokeWidth={3}
-                  dot={{ r: 4, fill: '#6C5CE7' }}
-                  activeDot={{ r: 6 }}
-                />
-                <Line
-                  yAxisId="right"
-                  type="monotone"
-                  dataKey="submissions"
-                  name="Submissions"
-                  stroke="#38BDF8"
-                  strokeWidth={3}
-                  dot={{ r: 4, fill: '#38BDF8' }}
-                  activeDot={{ r: 6 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          {chartSeriesMeta.points.length === 0 ? (
+            <div className="h-72 w-full rounded-xl border border-dashed border-fc-border bg-fc-canvas flex flex-col items-center justify-center p-6 text-center text-xs text-slate-500 space-y-1">
+              <p className="font-semibold text-slate-700">
+                No measured breakdown data materialized yet
+              </p>
+              <p>
+                Historical multi-week trend points are only displayed once backed by real backend snapshots.
+              </p>
+            </div>
+          ) : (
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={chartSeriesMeta.points}
+                  margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#ECEEF8" />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fill: '#64748B', fontSize: 12 }}
+                    axisLine={{ stroke: '#ECEEF8' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    yAxisId="left"
+                    tick={{ fill: '#6C5CE7', fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    yAxisId="right"
+                    orientation="right"
+                    tick={{ fill: '#38BDF8', fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: '12px',
+                      borderColor: '#ECEEF8',
+                      boxShadow: '0 4px 20px -2px rgba(108, 92, 231, 0.12)',
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Line
+                    yAxisId="left"
+                    type="monotone"
+                    dataKey="primary"
+                    name={chartSeriesMeta.primaryLabel}
+                    stroke="#6C5CE7"
+                    strokeWidth={3}
+                    dot={{ r: 4, fill: '#6C5CE7' }}
+                    activeDot={{ r: 6 }}
+                  />
+                  <Line
+                    yAxisId="right"
+                    type="monotone"
+                    dataKey="secondary"
+                    name={chartSeriesMeta.secondaryLabel}
+                    stroke="#38BDF8"
+                    strokeWidth={3}
+                    dot={{ r: 4, fill: '#38BDF8' }}
+                    activeDot={{ r: 6 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </Card>
 
         <Card className="lg:col-span-5 relative flex flex-col justify-between space-y-4">

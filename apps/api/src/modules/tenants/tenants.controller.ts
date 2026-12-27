@@ -18,9 +18,11 @@ import {
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
+  Inject,
   Param,
   Patch,
   Post,
@@ -39,6 +41,7 @@ import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import type { AppRequest } from '../../common/types/request-context';
 import {
   AllowGlobalRoles,
+  AllowInactiveTenantForGlobalRoles,
   RequirePermissions,
   RequireRoles,
 } from '../identity-auth/decorators/auth.decorators';
@@ -53,7 +56,9 @@ import {
 @ApiBearerAuth()
 @Controller('tenants')
 export class TenantsController {
-  constructor(private readonly tenantsService: TenantsService) {}
+  constructor(
+    @Inject(TenantsService) private readonly tenantsService: TenantsService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'List tenants accessible to the authenticated caller' })
@@ -88,6 +93,15 @@ export class TenantsController {
         message: 'Authentication required',
       });
     }
+    if (
+      request.auth.globalRole !== Role.SUPER_ADMIN &&
+      request.auth.globalRole !== Role.PLATFORM_ADMIN
+    ) {
+      throw new ForbiddenException({
+        code: 'GLOBAL_ADMIN_REQUIRED',
+        message: 'Only verified Super or Platform Admins can create tenants',
+      });
+    }
     return this.tenantsService.createTenant(request.auth, body, {
       ipAddress: request.ip,
       userAgent: request.header('user-agent'),
@@ -97,6 +111,7 @@ export class TenantsController {
   @Get(':tenantId')
   @RequirePermissions(Permission.TENANTS_READ)
   @AllowGlobalRoles(Role.SUPER_ADMIN, Role.PLATFORM_ADMIN)
+  @AllowInactiveTenantForGlobalRoles()
   @ApiOperation({ summary: 'Get tenant details by ID' })
   @ApiOkResponse({ description: 'Tenant details' })
   async getTenant(@Param('tenantId') tenantId: string): Promise<Tenant> {
@@ -129,6 +144,7 @@ export class TenantsController {
   @RequireRoles(Role.SUPER_ADMIN, Role.PLATFORM_ADMIN)
   @RequirePermissions(Permission.TENANTS_STATUS_MANAGE)
   @AllowGlobalRoles(Role.SUPER_ADMIN, Role.PLATFORM_ADMIN)
+  @AllowInactiveTenantForGlobalRoles()
   @ApiOperation({
     summary: 'Activate, suspend, archive, or restore a tenant',
   })
@@ -139,9 +155,24 @@ export class TenantsController {
     @Body(new ZodValidationPipe(updateTenantStatusSchema))
     body: UpdateTenantStatusInput,
   ): Promise<Tenant> {
-    const actorId = request.auth?.uid ?? 'unknown';
-    const actorRole =
-      request.tenantContext?.role ?? request.auth?.globalRole ?? Role.PLATFORM_ADMIN;
+    if (!request.auth) {
+      throw new UnauthorizedException({
+        code: 'AUTH_REQUIRED',
+        message: 'Authentication required',
+      });
+    }
+    if (
+      request.auth.globalRole !== Role.SUPER_ADMIN &&
+      request.auth.globalRole !== Role.PLATFORM_ADMIN
+    ) {
+      throw new ForbiddenException({
+        code: 'GLOBAL_ADMIN_REQUIRED',
+        message:
+          'Only verified Super or Platform Admins can modify tenant lifecycle status',
+      });
+    }
+    const actorId = request.auth.uid;
+    const actorRole = request.auth.globalRole;
     return this.tenantsService.updateTenantStatus(
       tenantId,
       actorId,
@@ -196,6 +227,7 @@ export class TenantsController {
   )
   @RequirePermissions(Permission.TENANTS_USAGE_READ)
   @AllowGlobalRoles(Role.SUPER_ADMIN, Role.PLATFORM_ADMIN)
+  @AllowInactiveTenantForGlobalRoles()
   @ApiOperation({ summary: 'Get tenant quota and usage snapshot' })
   @ApiOkResponse({ description: 'Current tenant usage and quotas' })
   async getTenantUsage(

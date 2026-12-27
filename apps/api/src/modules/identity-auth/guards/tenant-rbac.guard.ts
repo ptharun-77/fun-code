@@ -14,6 +14,7 @@ import type { AppRequest } from '../../../common/types/request-context';
 import { AuditLogService } from '../../platform-ops/audit-log.service';
 import {
   ALLOW_GLOBAL_ROLES_KEY,
+  ALLOW_INACTIVE_TENANT_FOR_GLOBAL_KEY,
   IS_PUBLIC_KEY,
   PERMISSIONS_KEY,
   REQUIRE_TENANT_KEY,
@@ -75,6 +76,12 @@ export class TenantRbacGuard implements CanActivate {
         [context.getHandler(), context.getClass()],
       ) ?? [];
 
+    const allowInactiveTenantForGlobalRoles =
+      this.reflector.getAllAndOverride<boolean | undefined>(
+        ALLOW_INACTIVE_TENANT_FOR_GLOBAL_KEY,
+        [context.getHandler(), context.getClass()],
+      ) ?? false;
+
     if (
       requiredRoles.length === 0 &&
       requiredPermissions.length === 0 &&
@@ -101,6 +108,12 @@ export class TenantRbacGuard implements CanActivate {
           ? rawParamTenantId[0]
           : undefined;
     const headerTenantId = request.header('x-tenant-id')?.trim();
+    if (paramTenantId && headerTenantId && paramTenantId !== headerTenantId) {
+      throw new ForbiddenException({
+        code: 'TENANT_CONTEXT_MISMATCH',
+        message: 'Route tenantId does not match x-tenant-id header',
+      });
+    }
     const tenantId = (paramTenantId ?? headerTenantId ?? '').trim();
 
     if (tenantId) {
@@ -110,6 +123,7 @@ export class TenantRbacGuard implements CanActivate {
         requiredRoles,
         requiredPermissions,
         allowGlobalRoles,
+        allowInactiveTenantForGlobalRoles,
       );
     }
 
@@ -143,6 +157,7 @@ export class TenantRbacGuard implements CanActivate {
     requiredRoles: readonly Role[],
     requiredPermissions: readonly Permission[],
     allowGlobalRoles: readonly Role[],
+    allowInactiveTenantForGlobalRoles: boolean,
   ): Promise<boolean> {
     const auth = request.auth;
     if (!auth) {
@@ -174,9 +189,14 @@ export class TenantRbacGuard implements CanActivate {
     const tenantData = tenantSnap.data() as TenantDocData | undefined;
     const tenantStatus = tenantData?.status ?? TenantStatus.ACTIVE;
 
+    const canGlobalManageInactive =
+      allowInactiveTenantForGlobalRoles &&
+      Boolean(auth.globalRole && allowGlobalRoles.includes(auth.globalRole));
+
     if (
       tenantStatus !== TenantStatus.ACTIVE &&
-      auth.globalRole !== Role.SUPER_ADMIN
+      auth.globalRole !== Role.SUPER_ADMIN &&
+      !canGlobalManageInactive
     ) {
       throw new ForbiddenException({
         code: `TENANT_${tenantStatus}`,

@@ -2,7 +2,9 @@ import { Role } from '@fun-code/contracts';
 import {
   BadRequestException,
   Controller,
+  ForbiddenException,
   Get,
+  Inject,
   Query,
   Req,
 } from '@nestjs/common';
@@ -27,7 +29,10 @@ import { AuditLogService } from './audit-log.service';
 @ApiBearerAuth()
 @Controller('audit-logs')
 export class AuditLogsController {
-  constructor(private readonly auditLogService: AuditLogService) {}
+  constructor(
+    @Inject(AuditLogService)
+    private readonly auditLogService: AuditLogService,
+  ) {}
 
   @Get()
   @RequireRoles(Role.SUPER_ADMIN, Role.PLATFORM_ADMIN, Role.COLLEGE_ADMIN)
@@ -49,16 +54,16 @@ export class AuditLogsController {
     const resolvedTenantId = request.tenantContext?.tenantId;
 
     if (!isGlobalAdmin) {
-      if (!resolvedTenantId) {
+      if (!resolvedTenantId || request.tenantContext?.role !== Role.COLLEGE_ADMIN) {
         throw new BadRequestException({
           code: 'TENANT_CONTEXT_REQUIRED',
-          message: 'x-tenant-id header is required for College Admin audit queries',
+          message: 'Verified College Admin x-tenant-id context is required for audit queries',
         });
       }
       if (query.tenantId && query.tenantId !== resolvedTenantId) {
-        throw new BadRequestException({
+        throw new ForbiddenException({
           code: 'TENANT_SCOPE_MISMATCH',
-          message: 'College Admin cannot query audit logs outside their tenant',
+          message: 'College Admin cannot query audit logs outside their active tenant',
         });
       }
       return this.auditLogService.list({
