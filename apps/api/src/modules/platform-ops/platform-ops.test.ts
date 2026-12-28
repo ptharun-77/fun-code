@@ -1,13 +1,19 @@
+import 'reflect-metadata';
 import { Role } from '@fun-code/contracts';
-import { BadRequestException } from '@nestjs/common';
-import type * as admin from 'firebase-admin';
+import { BadRequestException, Module } from '@nestjs/common';
+import { APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
+import * as admin from 'firebase-admin';
 import { describe, expect, it, vi } from 'vitest';
 import { FirestoreNotConfiguredError } from '../../common/firestore/firestore.errors';
-import type { FirestoreService } from '../../common/firestore/firestore.service';
+import { FirestoreService } from '../../common/firestore/firestore.service';
 import type { RedisService } from '../../common/redis/redis.service';
 import { getCurrentUsagePeriodKey } from '../../config/plan-quotas';
+import { FirebaseAdminService } from '../../firebase/firebase-admin.service';
 import type { QueueService } from '../../queue/queue.service';
+import { FirebaseAuthGuard } from '../identity-auth/guards/firebase-auth.guard';
+import { TenantRbacGuard } from '../identity-auth/guards/tenant-rbac.guard';
 import { AuditLogService } from './audit-log.service';
+import { AuditLogsController } from './audit-logs.controller';
 import { HealthController } from './health.controller';
 import {
   buildUsageThresholdOutboxId,
@@ -325,4 +331,93 @@ describe('PlatformOps (AuditLogService, UsageMeteringService, HealthController)'
       redis: 'down',
     });
   });
+
+  it('enforces tenant isolation on AuditLogsController over HTTP', async () => {
+    const docs = new Map<string, Map<string, Record<string, unknown>>>([
+      ['tenants', new Map([['t-a', { id: 't-a', status: 'ACTIVE' }], ['t-b', { id: 't-b', status: 'ACTIVE' }]])],
+      ['users', new Map([
+        ['cadmin-a', { id: 'cadmin-a', email: 'ca@a.edu', displayName: 'CA', status: 'ACTIVE' }],
+        ['padmin-1', { id: 'padmin-1', email: 'pa@io', displayName: 'PA', status: 'ACTIVE', globalRole: Role.PLATFORM_ADMIN }],
+      ])],
+      ['tenants/t-a/memberships', new Map([['cadmin-a', { id: 'cadmin-a', tenantId: 't-a', userId: 'cadmin-a', role: Role.COLLEGE_ADMIN, status: 'ACTIVE' }]])],
+    ]);
+
+    const fsService = {
+      normalizeTimestamp: (v: unknown) => (typeof v === 'string' ? v : '2026-12-25T00:00:00.000Z'),
+      collection: (name: string) => {
+        const makeCol = (colPath: string) => ({
+          doc: (id: string) => ({
+            id,
+            collection: (sub: string) => makeCol(`${colPath}/${id}/${sub}`),
+            get: () => {
+              const m = docs.get(colPath);
+              return Promise.resolve({ exists: Boolean(m?.has(id)), id, data: () => m?.get(id) });
+            },
+          }),
+        });
+        return makeCol(name);
+      },
+    } as unknown as FirestoreService;
+
+    const listMock = vi.fn().mockResolvedValue({ items: [], nextCursor: null, hasMore: false });
+    const auditService = { list: listMock, recordEmergencyAccess: vi.fn() } as unknown as AuditLogService;
+    const reflector = new Reflector();
+    const firebaseAdminMock = { getApp: () => ({ name: '[DEFAULT]' }) } as unknown as FirebaseAdminService;
+
+    vi.spyOn(admin, 'auth').mockReturnValue({
+      verifyIdToken: vi.fn((token: string) => Promise.resolve({ uid: token.replace(/-jwt$/, '') })),
+    } as unknown as admin.auth.Auth);
+
+    @Module({
+      controllers: [AuditLogsController],
+      providers: [
+        { provide: AuditLogService, useValue: auditService },
+        { provide: AuditLogsController, useFactory: () => new AuditLogsController(auditService) },
+        { provide: Reflector, useValue: reflector },
+        { provide: FirestoreService, useValue: fsService },
+        { provide: FirebaseAdminService, useValue: firebaseAdminMock },
+        { provide: APP_GUARD, useFactory: () => new FirebaseAuthGuard(reflector, firebaseAdminMock, fsService) },
+        { provide: APP_GUARD, useFactory: () => new TenantRbacGuard(reflector, fsService, auditService) },
+      ],
+    })
+    class TestAuditHttpModule {}
+
+    const app = await NestFactory.create(TestAuditHttpModule);
+    app.useLogger(false);
+    app.setGlobalPrefix('api/v1');
+    await app.listen(0);
+
+    try {
+      const port = (app.getHttpServer() as { address: () => { port: number } }).address().port;
+      const baseUrl = `http://127.0.0.1:${port}`;
+
+      // Missing x-tenant-id for College Admin -> 403
+      const noHeader = await fetch(`${baseUrl}/api/v1/audit-logs`, {
+        headers: { Authorization: 'Bearer cadmin-a-jwt' },
+      });
+      expect(noHeader.status).toBe(403);
+
+      // Cross-tenant query param -> 403
+      const crossParam = await fetch(`${baseUrl}/api/v1/audit-logs?tenantId=t-b`, {
+        headers: { Authorization: 'Bearer cadmin-a-jwt', 'x-tenant-id': 't-a' },
+      });
+      expect(crossParam.status).toBe(403);
+
+      // Own tenant -> 200
+      const ownRes = await fetch(`${baseUrl}/api/v1/audit-logs?tenantId=t-a`, {
+        headers: { Authorization: 'Bearer cadmin-a-jwt', 'x-tenant-id': 't-a' },
+      });
+      expect(ownRes.status).toBe(200);
+
+      // Global Platform Admin -> 200 without tenant membership
+      const padminRes = await fetch(`${baseUrl}/api/v1/audit-logs?tenantId=t-b`, {
+        headers: { Authorization: 'Bearer padmin-1-jwt' },
+      });
+      expect(padminRes.status).toBe(200);
+      expect(listMock).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 't-b' }));
+    } finally {
+      await app.close();
+      vi.restoreAllMocks();
+    }
+  }, 30_000);
 });

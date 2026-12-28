@@ -1,13 +1,22 @@
 import {
   DifficultyLevel,
   MentorAssignmentScope,
+  type MentorInterventionRecord,
   Role,
   type SkillNode,
   type SkillRecommendation,
+  type Student360Snapshot,
   type UserSkillSnapshot,
 } from '@fun-code/contracts';
 import type { RecommendationOverrideInput } from '@fun-code/validation';
-import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
 import { FirestoreService } from '../../common/firestore/firestore.service';
 import { AcademicsRepository } from '../academics/academics.repository';
 import { AuditLogService } from '../platform-ops/audit-log.service';
@@ -22,6 +31,9 @@ export interface RecommendationOverrideRecord {
   reason: string;
   targetSkillId?: string;
   customTitle?: string;
+  practiceSetTitle?: string;
+  targetMastery?: number;
+  interventionId?: string;
   overriddenBy: string;
   overriddenAt: string;
 }
@@ -221,6 +233,68 @@ export class RecommendationService {
     return snap.docs.map((doc) => doc.data() as RecommendationOverrideRecord);
   }
 
+  async listInterventionsForStudent(
+    tenantId: string,
+    studentId: string,
+  ): Promise<MentorInterventionRecord[]> {
+    const tenantRef = this.firestore.collection('tenants').doc(tenantId);
+    const [interventionsSnap, skillSnaps, studentSnap] = await Promise.all([
+      tenantRef
+        .collection('mentorInterventions')
+        .where('studentId', '==', studentId)
+        .get(),
+      this.firestore
+        .collection('users')
+        .doc(studentId)
+        .collection('skillSnapshots')
+        .get(),
+      tenantRef.collection('studentSnapshots').doc(studentId).get(),
+    ]);
+
+    const liveMasteryBySkill = new Map<string, number>();
+    if (studentSnap.exists) {
+      const sData = studentSnap.data() as Partial<Student360Snapshot>;
+      for (const [k, v] of Object.entries(sData.skillMasteryMap ?? {})) {
+        if (typeof v === 'number') {
+          liveMasteryBySkill.set(k, v);
+        }
+      }
+    }
+    for (const doc of skillSnaps.docs) {
+      const skill = doc.data() as UserSkillSnapshot;
+      if (skill.tenantId === tenantId) {
+        liveMasteryBySkill.set(skill.skillId, skill.masteryScore);
+      }
+    }
+
+    return interventionsSnap.docs
+      .map((doc) => {
+        const raw = doc.data() as Partial<MentorInterventionRecord>;
+        const skillId = raw.skillId ?? '';
+        const beforeMastery = raw.beforeMastery ?? 0;
+        const liveAfter = liveMasteryBySkill.get(skillId);
+        return {
+          id: raw.id ?? doc.id,
+          tenantId,
+          studentId,
+          skillId,
+          action: raw.action ?? 'PIN',
+          practiceSetTitle: raw.practiceSetTitle ?? 'Focused Practice Set',
+          guidanceNote: raw.guidanceNote ?? '',
+          beforeMastery,
+          afterMastery: liveAfter ?? raw.afterMastery ?? beforeMastery,
+          targetMastery: raw.targetMastery ?? 75,
+          ...(raw.targetSkillId ? { targetSkillId: raw.targetSkillId } : {}),
+          createdBy: raw.createdBy ?? '',
+          createdByRole: raw.createdByRole ?? '',
+          ...(raw.idempotencyKey ? { idempotencyKey: raw.idempotencyKey } : {}),
+          createdAt: this.firestore.normalizeTimestamp(raw.createdAt),
+          updatedAt: this.firestore.normalizeTimestamp(raw.updatedAt),
+        } satisfies MentorInterventionRecord;
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
   async applyMentorOverride(
     tenantId: string,
     studentId: string,
@@ -229,7 +303,10 @@ export class RecommendationService {
     actorRole: Role,
     input: RecommendationOverrideInput,
     meta?: { ipAddress?: string; userAgent?: string },
+    idempotencyKey?: string,
   ): Promise<RecommendationOverrideRecord> {
+    const tenantRef = this.firestore.collection('tenants').doc(tenantId);
+
     if (actorRole === Role.MENTOR) {
       const assignments = await this.academicsRepo.listMentorAssignments(
         tenantId,
@@ -256,38 +333,187 @@ export class RecommendationService {
           message: 'Mentor is not actively assigned to this student',
         });
       }
+    } else {
+      const [studentSnap, studentDoc, membershipDoc] = await Promise.all([
+        tenantRef.collection('studentSnapshots').doc(studentId).get(),
+        tenantRef.collection('students').doc(studentId).get(),
+        tenantRef.collection('memberships').doc(studentId).get(),
+      ]);
+      if (!studentSnap.exists && !studentDoc.exists && !membershipDoc.exists) {
+        throw new NotFoundException({
+          code: 'STUDENT_NOT_IN_TENANT',
+          message: `Student "${studentId}" does not belong to tenant "${tenantId}"`,
+        });
+      }
     }
 
     const docId = `${studentId}_${skillId}`;
-    const ref = this.firestore
-      .collection('tenants')
-      .doc(tenantId)
-      .collection('recommendationOverrides')
-      .doc(docId);
+    const ref = tenantRef.collection('recommendationOverrides').doc(docId);
+
+    const trimmedTitle =
+      input.practiceSetTitle?.trim() || input.customTitle?.trim();
+    const resolvedPracticeTitle =
+      trimmedTitle || `Focused ${skillId} Practice`;
+
+    const payloadHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          tenantId,
+          studentId,
+          skillId,
+          action: input.action,
+          reason: input.reason,
+          targetSkillId: input.targetSkillId ?? null,
+          customTitle: input.customTitle ?? null,
+          practiceSetTitle: trimmedTitle ?? null,
+          targetMastery: input.targetMastery ?? null,
+        }),
+      )
+      .digest('hex');
+
+    const normalizedIdem = idempotencyKey?.trim();
+    const interventionId = normalizedIdem
+      ? `int_${createHash('sha256')
+          .update(`${tenantId}:${actorId}:${studentId}:${skillId}:${normalizedIdem}`)
+          .digest('hex')
+          .slice(0, 24)}`
+      : `int_${randomUUID()}`;
+    const interventionRef = tenantRef
+      .collection('mentorInterventions')
+      .doc(interventionId);
+
+    const skillSnapRef = this.firestore
+      .collection('users')
+      .doc(studentId)
+      .collection('skillSnapshots')
+      .doc(skillId);
+    const studentSnapRef = tenantRef
+      .collection('studentSnapshots')
+      .doc(studentId);
 
     const nowIso = new Date().toISOString();
     const serverTs = this.firestore.serverTimestamp();
-    const record: RecommendationOverrideRecord = {
-      id: docId,
-      tenantId,
-      studentId,
-      skillId,
-      action: input.action,
-      reason: input.reason,
-      ...(input.targetSkillId ? { targetSkillId: input.targetSkillId } : {}),
-      ...(input.customTitle ? { customTitle: input.customTitle } : {}),
-      overriddenBy: actorId,
-      overriddenAt: nowIso,
-    };
 
-    await ref.set(
-      {
-        ...record,
+    const txResult = await this.firestore.runTransaction(async (tx) => {
+      const [existingInterventionSnap, skillSnapDoc, studentSnapDoc] =
+        await Promise.all([
+          normalizedIdem ? tx.get(interventionRef) : Promise.resolve(null),
+          tx.get(skillSnapRef),
+          tx.get(studentSnapRef),
+        ]);
+
+      if (existingInterventionSnap && existingInterventionSnap.exists) {
+        const existingData = existingInterventionSnap.data() as Record<
+          string,
+          unknown
+        >;
+        if (existingData['_payloadHash'] !== payloadHash) {
+          throw new ConflictException({
+            code: 'IDEMPOTENCY_KEY_CONFLICT',
+            message:
+              'Idempotency-Key was previously used with different intervention parameters',
+          });
+        }
+        return {
+          replayed: true,
+          record: {
+            id: docId,
+            tenantId,
+            studentId,
+            skillId,
+            action: input.action,
+            reason: input.reason,
+            ...(input.targetSkillId ? { targetSkillId: input.targetSkillId } : {}),
+            ...(input.customTitle ? { customTitle: input.customTitle } : {}),
+            ...(trimmedTitle ? { practiceSetTitle: trimmedTitle } : {}),
+            ...(input.targetMastery !== undefined
+              ? { targetMastery: input.targetMastery }
+              : {}),
+            interventionId,
+            overriddenBy:
+              typeof existingData['createdBy'] === 'string'
+                ? existingData['createdBy']
+                : actorId,
+            overriddenAt: this.firestore.normalizeTimestamp(
+              existingData['createdAt'],
+            ),
+          } satisfies RecommendationOverrideRecord,
+        };
+      }
+
+      let beforeMastery = 0;
+      if (skillSnapDoc.exists) {
+        const skillData = skillSnapDoc.data() as Partial<UserSkillSnapshot>;
+        if (
+          skillData.tenantId === tenantId &&
+          typeof skillData.masteryScore === 'number'
+        ) {
+          beforeMastery = skillData.masteryScore;
+        }
+      } else if (studentSnapDoc.exists) {
+        const sData = studentSnapDoc.data() as Partial<Student360Snapshot>;
+        const mVal = sData.skillMasteryMap?.[skillId];
+        if (typeof mVal === 'number') {
+          beforeMastery = mVal;
+        }
+      }
+
+      const resolvedTargetMastery =
+        input.targetMastery ??
+        Math.min(95, Math.max(65, Math.round(beforeMastery + 25)));
+
+      const record: RecommendationOverrideRecord = {
+        id: docId,
+        tenantId,
+        studentId,
+        skillId,
+        action: input.action,
+        reason: input.reason,
+        ...(input.targetSkillId ? { targetSkillId: input.targetSkillId } : {}),
+        ...(input.customTitle ? { customTitle: input.customTitle } : {}),
+        ...(trimmedTitle ? { practiceSetTitle: trimmedTitle } : {}),
+        targetMastery: resolvedTargetMastery,
+        interventionId,
+        overriddenBy: actorId,
+        overriddenAt: nowIso,
+      };
+
+      tx.set(
+        ref,
+        {
+          ...record,
+          createdAt: serverTs,
+          updatedAt: serverTs,
+        },
+        { merge: true },
+      );
+
+      tx.set(interventionRef, {
+        id: interventionId,
+        tenantId,
+        studentId,
+        skillId,
+        action: input.action,
+        practiceSetTitle: resolvedPracticeTitle,
+        guidanceNote: input.reason,
+        beforeMastery,
+        afterMastery: beforeMastery,
+        targetMastery: resolvedTargetMastery,
+        ...(input.targetSkillId ? { targetSkillId: input.targetSkillId } : {}),
+        createdBy: actorId,
+        createdByRole: actorRole,
+        ...(normalizedIdem ? { idempotencyKey: normalizedIdem } : {}),
+        _payloadHash: payloadHash,
         createdAt: serverTs,
         updatedAt: serverTs,
-      },
-      { merge: true },
-    );
+      });
+
+      return { replayed: false, record };
+    });
+
+    if (txResult.replayed) {
+      return txResult.record;
+    }
 
     const auditAction =
       input.action === 'PIN'
@@ -310,11 +536,15 @@ export class RecommendationService {
         skillId,
         action: input.action,
         reason: input.reason,
+        interventionId,
+        ...(input.targetMastery !== undefined
+          ? { targetMastery: input.targetMastery }
+          : {}),
         ...(input.targetSkillId ? { targetSkillId: input.targetSkillId } : {}),
       },
     });
 
-    return record;
+    return txResult.record;
   }
 
   private pickWeakestPrerequisite(
@@ -352,9 +582,18 @@ export class RecommendationService {
         ...base,
         status: 'PINNED',
         priority: base.priority + 100,
+        ...(override.customTitle || override.practiceSetTitle
+          ? {
+              title:
+                override.customTitle ?? override.practiceSetTitle ?? base.title,
+            }
+          : {}),
         overrideReason: override.reason,
         overriddenBy: override.overriddenBy,
         overriddenAt: override.overriddenAt,
+        ...(override.targetMastery !== undefined
+          ? { targetMastery: override.targetMastery }
+          : {}),
       };
     }
 
@@ -365,6 +604,9 @@ export class RecommendationService {
         overrideReason: override.reason,
         overriddenBy: override.overriddenBy,
         overriddenAt: override.overriddenAt,
+        ...(override.targetMastery !== undefined
+          ? { targetMastery: override.targetMastery }
+          : {}),
       };
     }
 
@@ -373,11 +615,14 @@ export class RecommendationService {
       status: 'OVERRIDDEN',
       priority: base.priority + 50,
       recommendedSkillId: override.targetSkillId ?? base.recommendedSkillId,
-      title: override.customTitle ?? base.title,
+      title: override.customTitle ?? override.practiceSetTitle ?? base.title,
       reason: override.reason,
       overrideReason: override.reason,
       overriddenBy: override.overriddenBy,
       overriddenAt: override.overriddenAt,
+      ...(override.targetMastery !== undefined
+        ? { targetMastery: override.targetMastery }
+        : {}),
     };
   }
 }

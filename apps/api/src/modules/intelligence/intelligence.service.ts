@@ -1,4 +1,5 @@
 import {
+  type MentorInterventionRecord,
   Role,
   type SkillNode,
   type SkillRecommendation,
@@ -151,6 +152,47 @@ export class IntelligenceService {
     });
   }
 
+  async listStudentInterventions(
+    tenantId: string,
+    studentId: string,
+    actorId: string,
+    actorRole: Role,
+  ): Promise<MentorInterventionRecord[]> {
+    await this.assertCanReadStudentIntelligence(
+      tenantId,
+      studentId,
+      actorId,
+      actorRole,
+    );
+
+    const tenantRef = this.firestore.collection('tenants').doc(tenantId);
+    const [studentSnap, studentDoc, membershipDoc] = await Promise.all([
+      tenantRef.collection('studentSnapshots').doc(studentId).get(),
+      tenantRef.collection('students').doc(studentId).get(),
+      tenantRef.collection('memberships').doc(studentId).get(),
+    ]);
+
+    if (
+      (actorRole === Role.COLLEGE_ADMIN ||
+        actorRole === Role.COLLEGE_COORDINATOR ||
+        actorRole === Role.SUPER_ADMIN ||
+        actorRole === Role.PLATFORM_ADMIN) &&
+      !studentSnap.exists &&
+      !studentDoc.exists &&
+      !membershipDoc.exists
+    ) {
+      throw new NotFoundException({
+        code: 'STUDENT_NOT_IN_TENANT',
+        message: `Student "${studentId}" does not belong to tenant "${tenantId}"`,
+      });
+    }
+
+    return this.recommendationService.listInterventionsForStudent(
+      tenantId,
+      studentId,
+    );
+  }
+
   async overrideStudentRecommendation(
     tenantId: string,
     studentId: string,
@@ -159,6 +201,7 @@ export class IntelligenceService {
     actorRole: Role,
     input: RecommendationOverrideInput,
     meta?: { ipAddress?: string; userAgent?: string },
+    idempotencyKey?: string,
   ): Promise<RecommendationOverrideRecord> {
     return this.recommendationService.applyMentorOverride(
       tenantId,
@@ -168,6 +211,7 @@ export class IntelligenceService {
       actorRole,
       input,
       meta,
+      idempotencyKey,
     );
   }
 

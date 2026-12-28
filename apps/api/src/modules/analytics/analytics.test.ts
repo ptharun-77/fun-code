@@ -472,7 +472,7 @@ describe('AnalyticsModule (Materialized Dashboard APIs & RBAC)', () => {
       );
       expect(assignedMentor360.status).toBe(200);
 
-      // 2. GET /analytics/mentor/overview
+      // 2. GET /analytics/mentor/overview (passes through real skillMasteryMap)
       const mentorOverviewRes = await fetch(
         `${baseUrl}/api/v1/analytics/mentor/overview`,
         {
@@ -483,13 +483,21 @@ describe('AnalyticsModule (Materialized Dashboard APIs & RBAC)', () => {
       const mentorOverviewJson = (await mentorOverviewRes.json()) as {
         totalAssignedStudents: number;
         summaryCounts: Record<string, number>;
-        students: Array<{ studentId: string; healthState: string; reasons: string[] }>;
+        students: Array<{
+          studentId: string;
+          healthState: string;
+          reasons: string[];
+          skillMasteryMap?: Record<string, number>;
+        }>;
       };
       expect(mentorOverviewJson.totalAssignedStudents).toBe(1);
       expect(mentorOverviewJson.summaryCounts['HEALTHY']).toBe(1);
       expect(mentorOverviewJson.students[0]?.reasons).toContain(
         'Consistent 5-day streak',
       );
+      expect(mentorOverviewJson.students[0]?.skillMasteryMap).toEqual({
+        'arrays-hashing': 52,
+      });
 
       // 3. GET /analytics/tenants/:tenantId/overview (strips internal _sums)
       const tenantOverviewRes = await fetch(
@@ -872,8 +880,9 @@ describe('AnalyticsModule (Materialized Dashboard APIs & RBAC)', () => {
     } as unknown as admin.auth.Auth);
 
     const fsService = store.asFirestoreService();
+    const auditRecord = vi.fn().mockResolvedValue({ id: 'aud-iso-1' });
     const auditService = {
-      record: vi.fn().mockResolvedValue({ id: 'aud-iso-1' }),
+      record: auditRecord,
       recordEmergencyAccess: vi.fn(),
     } as unknown as AuditLogService;
     const academicsRepo = new AcademicsRepository(fsService);
@@ -1022,6 +1031,63 @@ describe('AnalyticsModule (Materialized Dashboard APIs & RBAC)', () => {
         { headers: { Authorization: 'Bearer padmin-global-jwt' } },
       );
       expect(padminExportTenantB.status).toBe(200);
+
+      // 8. Platform-scope dashboard CSV export (global admins only, audited, formula-safe)
+      store.seed('platformAnalytics', 'overview', {
+        id: 'overview',
+        globalKpis: {
+          totalTenants: 2,
+          activeTenants: 2,
+          totalStudents: 2,
+          activeStudents: 2,
+          totalSubmissionsProcessed: 4,
+          avgGrowthScore: 80,
+          avgPassRate: 100,
+        },
+        topColleges: [
+          {
+            tenantId: 'tenant-a',
+            tenantName: '=CMD|calc',
+            cpiScore: 85.5,
+            activeStudents: 1,
+            totalStudents: 1,
+            avgGrowthScore: 80,
+            passRate: 100,
+          },
+        ],
+        tenantSummaries: {},
+        systemHealth: {
+          status: 'HEALTHY',
+          analyticsPipelineStatus: 'ACTIVE',
+          totalEventsProcessed: 4,
+        },
+        updatedAt: '2026-12-21T00:00:00.000Z',
+      });
+
+      const deniedPlatformExport = await fetch(
+        `${baseUrl}/api/v1/analytics/platform/export?format=csv`,
+        { headers: { Authorization: 'Bearer cadmin-a-jwt' } },
+      );
+      expect(deniedPlatformExport.status).toBe(403);
+
+      const padminPlatformExport = await fetch(
+        `${baseUrl}/api/v1/analytics/platform/export?format=csv`,
+        { headers: { Authorization: 'Bearer padmin-global-jwt' } },
+      );
+      expect(padminPlatformExport.status).toBe(200);
+      expect(padminPlatformExport.headers.get('content-type')).toContain(
+        'text/csv',
+      );
+      const platformCsv = await padminPlatformExport.text();
+      expect(platformCsv).toContain('PLATFORM_SUMMARY,platform,global');
+      expect(platformCsv).toContain("COLLEGE_RANKING,tenant,tenant-a,'=CMD|calc");
+      expect(auditRecord).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'PLATFORM_ANALYTICS_EXPORTED',
+          tenantId: 'global',
+          actorId: 'padmin-global',
+        }),
+      );
     } finally {
       await app.close();
       vi.restoreAllMocks();

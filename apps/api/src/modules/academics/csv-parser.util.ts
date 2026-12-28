@@ -53,6 +53,21 @@ export function validateCsvUploadMetadata(params: {
   }
 }
 
+export function validateCsvUploadContent(csvContent: string): void {
+  if (!csvContent || csvContent.trim().length === 0) {
+    throw new BadRequestException({
+      code: 'EMPTY_CSV_FILE',
+      message: 'Uploaded CSV file cannot be empty',
+    });
+  }
+  if (csvContent.includes('\u0000')) {
+    throw new BadRequestException({
+      code: 'INVALID_CSV_CONTENT',
+      message: 'Binary or null-byte content is not permitted in CSV uploads',
+    });
+  }
+}
+
 function parseCsvMatrix(raw: string): string[][] {
   const input = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
   const rows: string[][] = [];
@@ -158,6 +173,16 @@ export function parseRosterCsvRows(csvContent: string): ParsedCsvRow[] {
     const key = h.toLowerCase().replace(/[\s-]+/g, '');
     return HEADER_ALIAS_MAP[key] ?? h;
   });
+
+  const requiredColumns = ['registerNo', 'email', 'displayName'] as const;
+  const headerSet = new Set(normalizedHeaders);
+  const missingColumns = requiredColumns.filter((col) => !headerSet.has(col));
+  if (missingColumns.length > 0) {
+    throw new BadRequestException({
+      code: 'MISSING_REQUIRED_CSV_COLUMNS',
+      message: `CSV header is missing required column(s): ${missingColumns.join(', ')}`,
+    });
+  }
 
   const dataRows = matrix.slice(1);
   if (dataRows.length === 0) {

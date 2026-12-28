@@ -49,6 +49,7 @@ import { TenantQuotaService } from '../tenants/tenant-quota.service';
 import { AcademicsRepository } from './academics.repository';
 import {
   parseRosterCsvRows,
+  validateCsvUploadContent,
   validateCsvUploadMetadata,
 } from './csv-parser.util';
 
@@ -690,14 +691,65 @@ export class AcademicsService {
       fileName: string;
       mimeType: string;
       byteSize: number;
+      sendInvitationEmails?: boolean;
+      defaultBatchId?: string;
+      defaultSectionId?: string;
     },
   ): Promise<StudentCsvPreviewReport> {
+    const evaluated = await this.evaluateStudentCsvImport(tenantId, input);
+    return evaluated.report;
+  }
+
+  private async evaluateStudentCsvImport(
+    tenantId: string,
+    input: {
+      csvContent: string;
+      fileName: string;
+      mimeType: string;
+      byteSize: number;
+      sendInvitationEmails?: boolean;
+      defaultBatchId?: string;
+      defaultSectionId?: string;
+    },
+  ): Promise<{
+    parsedRowsLength: number;
+    report: StudentCsvPreviewReport;
+    quotaLimit: number;
+  }> {
     await this.repo.assertActiveTenant(tenantId);
     validateCsvUploadMetadata({
       fileName: input.fileName,
       mimeType: input.mimeType,
       byteSize: input.byteSize,
     });
+    validateCsvUploadContent(input.csvContent);
+
+    const defaultBatchId = input.defaultBatchId?.trim() || undefined;
+    const defaultSectionId = input.defaultSectionId?.trim() || undefined;
+    const sendInvitationEmails = input.sendInvitationEmails ?? true;
+
+    if (defaultBatchId) {
+      await this.repo.assertActiveParentEntity<Batch>(
+        tenantId,
+        'batches',
+        defaultBatchId,
+        'Batch',
+      );
+    }
+    if (defaultSectionId) {
+      const section = await this.repo.assertActiveParentEntity<Section>(
+        tenantId,
+        'sections',
+        defaultSectionId,
+        'Section',
+      );
+      if (defaultBatchId && section.batchId !== defaultBatchId) {
+        throw new BadRequestException({
+          code: 'SECTION_BATCH_MISMATCH',
+          message: `Section "${defaultSectionId}" does not belong to batch "${defaultBatchId}"`,
+        });
+      }
+    }
 
     const parsedRows = parseRosterCsvRows(input.csvContent);
     const existing = await this.repo.getExistingRosterIdentifiers(tenantId);
@@ -731,8 +783,16 @@ export class AcademicsService {
         ...(row.record['program'] ? { program: row.record['program'] } : {}),
         ...(row.record['academicYear'] ? { academicYear: row.record['academicYear'] } : {}),
         ...(row.record['campus'] ? { campus: row.record['campus'] } : {}),
-        ...(row.record['batch'] ? { batch: row.record['batch'] } : {}),
-        ...(row.record['section'] ? { section: row.record['section'] } : {}),
+        ...(row.record['batch']
+          ? { batch: row.record['batch'] }
+          : defaultBatchId
+            ? { batch: defaultBatchId }
+            : {}),
+        ...(row.record['section']
+          ? { section: row.record['section'] }
+          : defaultSectionId
+            ? { section: defaultSectionId }
+            : {}),
       };
 
       const registerNo =
@@ -819,26 +879,39 @@ export class AcademicsService {
     const activeUsersCurrent = quotaSnapshot.usage.activeUsersCount;
     const activeUsersLimit = quotaSnapshot.quotas.activeUsers;
     const remainingSeats = Math.max(0, activeUsersLimit - activeUsersCurrent);
+    const contentSha256 = createHash('sha256')
+      .update(input.csvContent, 'utf8')
+      .digest('hex');
 
     return {
-      tenantId,
-      fileName: input.fileName,
-      mimeType: input.mimeType,
-      byteSize: input.byteSize,
-      totalRows: parsedRows.length,
-      validCount: validRows.length,
-      duplicateEmailCount: duplicateEmails.length,
-      duplicateRegisterNoCount: duplicateRegisterNos.length,
-      malformedCount: malformedRows.length,
-      validRows,
-      duplicateEmails,
-      duplicateRegisterNos,
-      malformedRows,
-      quota: {
-        activeUsersCurrent,
-        activeUsersLimit,
-        remainingSeats,
-        exceedsQuota: validRows.length > remainingSeats,
+      parsedRowsLength: parsedRows.length,
+      quotaLimit: activeUsersLimit,
+      report: {
+        tenantId,
+        fileName: input.fileName,
+        mimeType: input.mimeType,
+        byteSize: input.byteSize,
+        totalRows: parsedRows.length,
+        validCount: validRows.length,
+        duplicateEmailCount: duplicateEmails.length,
+        duplicateRegisterNoCount: duplicateRegisterNos.length,
+        malformedCount: malformedRows.length,
+        validRows,
+        duplicateEmails,
+        duplicateRegisterNos,
+        malformedRows,
+        appliedOptions: {
+          ...(defaultBatchId ? { defaultBatchId } : {}),
+          ...(defaultSectionId ? { defaultSectionId } : {}),
+          sendInvitationEmails,
+        },
+        contentSha256,
+        quota: {
+          activeUsersCurrent,
+          activeUsersLimit,
+          remainingSeats,
+          exceedsQuota: validRows.length > remainingSeats,
+        },
       },
     };
   }
@@ -861,16 +934,16 @@ export class AcademicsService {
     },
     meta?: RequestMeta,
   ): Promise<StudentImportCommitResult> {
-    await this.repo.assertActiveTenant(tenantId);
-    validateCsvUploadMetadata({
-      fileName: input.fileName,
-      mimeType: input.mimeType,
-      byteSize: input.byteSize,
-    });
+    const evaluated = await this.evaluateStudentCsvImport(tenantId, input);
+    const { parsedRowsLength, report, quotaLimit } = evaluated;
 
-    const parsedRows = parseRosterCsvRows(input.csvContent);
-    await this.tenantQuotaService.assertWithinQuota(tenantId, 'activeUsers', 1);
-    const quotaSnapshot = await this.tenantQuotaService.getUsageSnapshot(tenantId);
+    if (report.validCount === 0) {
+      throw new BadRequestException({
+        code: 'NO_VALID_ROSTER_ROWS',
+        message:
+          'CSV upload contains zero valid new student rows to import',
+      });
+    }
 
     const importId = `imp_${createHash('sha256')
       .update(`${tenantId}:${input.idempotencyKey}`)
@@ -884,13 +957,28 @@ export class AcademicsService {
       .update(
         JSON.stringify({
           csvContent: input.csvContent,
+          fileName: input.fileName,
+          mimeType: input.mimeType,
           sendInvitationEmails: input.sendInvitationEmails,
-          defaultBatchId: input.defaultBatchId ?? null,
-          defaultSectionId: input.defaultSectionId ?? null,
+          defaultBatchId: input.defaultBatchId?.trim() || null,
+          defaultSectionId: input.defaultSectionId?.trim() || null,
           batchSize: input.batchSize ?? 50,
         }),
       )
       .digest('hex');
+
+    try {
+      await this.tenantQuotaService.assertWithinQuota(
+        tenantId,
+        'activeUsers',
+        report.validCount,
+      );
+    } catch (quotaError) {
+      const existing = await this.repo.findImportRecord(tenantId, importId);
+      if (!existing || existing['payloadHash'] !== payloadHash) {
+        throw quotaError;
+      }
+    }
 
     const claim = await this.repo.claimOrGetQueuedImport(tenantId, {
       importId,
@@ -900,7 +988,7 @@ export class AcademicsService {
       jobId: deterministicJobId,
       fileName: input.fileName,
       byteSize: input.byteSize,
-      totalRows: parsedRows.length,
+      totalRows: parsedRowsLength,
     });
 
     if (claim.alreadyExisted) {
@@ -914,7 +1002,7 @@ export class AcademicsService {
         jobId: existingJobId,
         tenantId,
         status: 'QUEUED',
-        totalRows: Number(claim.record['totalRows'] ?? parsedRows.length),
+        totalRows: Number(claim.record['totalRows'] ?? parsedRowsLength),
         idempotencyKey: input.idempotencyKey,
       };
     }
@@ -928,10 +1016,10 @@ export class AcademicsService {
       fileName: input.fileName,
       mimeType: input.mimeType,
       defaultRole: Role.STUDENT,
-      defaultBatchId: input.defaultBatchId,
-      defaultSectionId: input.defaultSectionId,
+      defaultBatchId: input.defaultBatchId?.trim() || undefined,
+      defaultSectionId: input.defaultSectionId?.trim() || undefined,
       batchSize: input.batchSize ?? 50,
-      activeUsersLimit: quotaSnapshot.quotas.activeUsers,
+      activeUsersLimit: quotaLimit,
       sendInvitationEmails: input.sendInvitationEmails,
       correlationId: meta?.requestId ?? importId,
       idempotencyKey: input.idempotencyKey,
@@ -967,7 +1055,14 @@ export class AcademicsService {
         meta,
         {
           fileName: input.fileName,
-          totalRows: parsedRows.length,
+          totalRows: parsedRowsLength,
+          validCount: report.validCount,
+          duplicateCount:
+            report.duplicateEmailCount + report.duplicateRegisterNoCount,
+          malformedCount: report.malformedCount,
+          defaultBatchId: input.defaultBatchId?.trim() || null,
+          defaultSectionId: input.defaultSectionId?.trim() || null,
+          sendInvitationEmails: input.sendInvitationEmails,
           idempotencyKey: input.idempotencyKey,
           jobId: resolvedJobId,
         },
@@ -986,7 +1081,7 @@ export class AcademicsService {
       jobId: resolvedJobId,
       tenantId,
       status: 'QUEUED',
-      totalRows: parsedRows.length,
+      totalRows: parsedRowsLength,
       idempotencyKey: input.idempotencyKey,
     };
   }

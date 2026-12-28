@@ -1252,4 +1252,246 @@ describe('AcademicsModule (Hierarchy, Transfers, Mentors & CSV Import)', () => {
       vi.restoreAllMocks();
     }
   }, 30_000);
+
+  it('validates CSV contents, default batch/section options consistency, seat quota, and option-change conflicts on commit', async () => {
+    const store = new InMemoryTenantHierarchyFirestore();
+    store.seedDoc('tenants', 'mit', {
+      id: 'mit',
+      name: 'MIT Engineering',
+      status: TenantStatus.ACTIVE,
+      plan: 'spark-free', // 250 activeUsers quota
+    });
+    const periodKey = new Date().toISOString().slice(0, 7);
+    store.seedDoc('tenantUsage', `mit_${periodKey}`, {
+      tenantId: 'mit',
+      periodKey,
+      activeUsersCount: 249, // 1 seat remaining
+      submissionsCount: 0,
+      aiRequestsCount: 0,
+      storageBytesUsed: 0,
+      computeSecondsUsed: 0,
+    });
+    store.seedDoc('tenants/mit/batches', 'batch-2026', {
+      id: 'batch-2026',
+      tenantId: 'mit',
+      status: AcademicEntityStatus.ACTIVE,
+    });
+    store.seedDoc('tenants/mit/sections', 'sec-a', {
+      id: 'sec-a',
+      tenantId: 'mit',
+      batchId: 'batch-2026',
+      status: AcademicEntityStatus.ACTIVE,
+    });
+
+    const bundle = makeServiceBundle(store);
+
+    // 1. Rejects binary/null-byte content disguised as CSV
+    await expect(
+      bundle.service.previewStudentCsvImport('mit', {
+        csvContent: 'registerNo,email,displayName\n\u0000bad',
+        fileName: 'binary.csv',
+        mimeType: 'text/csv',
+        byteSize: 40,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // 2. Rejects missing required CSV columns
+    await expect(
+      bundle.service.previewStudentCsvImport('mit', {
+        csvContent: 'foo,bar\n1,2',
+        fileName: 'missing-cols.csv',
+        mimeType: 'text/csv',
+        byteSize: 12,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // 3. Preview applies validated defaultBatchId & defaultSectionId
+    const validCsv = [
+      'registerNo,email,displayName',
+      '22CS01,a@mit.edu,Alice',
+      '22CS02,b@mit.edu,Bob',
+    ].join('\n');
+    const preview = await bundle.service.previewStudentCsvImport('mit', {
+      csvContent: validCsv,
+      fileName: 'roster.csv',
+      mimeType: 'text/csv',
+      byteSize: Buffer.byteLength(validCsv),
+      defaultBatchId: 'batch-2026',
+      defaultSectionId: 'sec-a',
+      sendInvitationEmails: false,
+    });
+    expect(preview.validRows[0]?.batch).toBe('batch-2026');
+    expect(preview.validRows[0]?.section).toBe('sec-a');
+    expect(preview.appliedOptions).toEqual({
+      defaultBatchId: 'batch-2026',
+      defaultSectionId: 'sec-a',
+      sendInvitationEmails: false,
+    });
+    expect(preview.quota.exceedsQuota).toBe(true); // 2 valid > 1 remaining
+
+    // 4. Commit enforces full validCount against remaining seats and releases reservation on failure
+    await expect(
+      bundle.service.commitStudentCsvImport('mit', 'cadmin-1', Role.COLLEGE_ADMIN, {
+        csvContent: validCsv,
+        fileName: 'roster.csv',
+        mimeType: 'text/csv',
+        byteSize: Buffer.byteLength(validCsv),
+        defaultBatchId: 'batch-2026',
+        defaultSectionId: 'sec-a',
+        sendInvitationEmails: false,
+        idempotencyKey: 'quota-fail-key',
+      }),
+    ).rejects.toThrow();
+    expect(bundle.queueAdd).not.toHaveBeenCalled();
+
+    // 5. All-malformed CSV commit is rejected cleanly (NO_VALID_ROSTER_ROWS)
+    const badOnlyCsv = 'registerNo,email,displayName\n22CS09,bad-email,NoGood';
+    await expect(
+      bundle.service.commitStudentCsvImport('mit', 'cadmin-1', Role.COLLEGE_ADMIN, {
+        csvContent: badOnlyCsv,
+        fileName: 'bad.csv',
+        mimeType: 'text/csv',
+        byteSize: Buffer.byteLength(badOnlyCsv),
+        sendInvitationEmails: true,
+        idempotencyKey: 'zero-valid-key',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // 6. Commit within quota succeeds, and reusing Idempotency-Key with modified options throws ConflictException
+    const singleCsv = 'registerNo,email,displayName\n22CS01,a@mit.edu,Alice';
+    await bundle.service.commitStudentCsvImport(
+      'mit',
+      'cadmin-1',
+      Role.COLLEGE_ADMIN,
+      {
+        csvContent: singleCsv,
+        fileName: 'one.csv',
+        mimeType: 'text/csv',
+        byteSize: Buffer.byteLength(singleCsv),
+        defaultBatchId: 'batch-2026',
+        defaultSectionId: 'sec-a',
+        sendInvitationEmails: false,
+        idempotencyKey: 'opts-locked-key',
+      },
+    );
+    await expect(
+      bundle.service.commitStudentCsvImport('mit', 'cadmin-1', Role.COLLEGE_ADMIN, {
+        csvContent: singleCsv,
+        fileName: 'one.csv',
+        mimeType: 'text/csv',
+        byteSize: Buffer.byteLength(singleCsv),
+        defaultBatchId: 'batch-2026',
+        defaultSectionId: 'sec-a',
+        sendInvitationEmails: true, // Changed silently!
+        idempotencyKey: 'opts-locked-key',
+      }),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('validates CSV rows and tenant quota BEFORE claiming an idempotency reservation', async () => {
+    const store = new InMemoryTenantHierarchyFirestore();
+    store.seedDoc('tenants', 'mit', {
+      id: 'mit',
+      name: 'MIT Engineering',
+      status: TenantStatus.ACTIVE,
+      plan: 'spark-free', // 250 activeUsers quota
+    });
+    const periodKey = new Date().toISOString().slice(0, 7);
+    store.seedDoc('tenantUsage', `mit_${periodKey}`, {
+      tenantId: 'mit',
+      periodKey,
+      activeUsersCount: 249, // 1 seat remaining
+      submissionsCount: 0,
+      aiRequestsCount: 0,
+      storageBytesUsed: 0,
+      computeSecondsUsed: 0,
+    });
+
+    const bundle = makeServiceBundle(store);
+    const repo = (bundle.service as unknown as {
+      repo: {
+        claimOrGetQueuedImport: (...args: unknown[]) => Promise<unknown>;
+        findImportRecord: (tenantId: string, importId: string) => Promise<Record<string, unknown> | null>;
+      };
+    }).repo;
+    const claimSpy = vi.spyOn(repo, 'claimOrGetQueuedImport');
+
+    // 1. Zero valid rows must reject WITHOUT claiming reservation
+    const badOnlyCsv = 'registerNo,email,displayName\n22CS09,bad-email,BadRow';
+    await expect(
+      bundle.service.commitStudentCsvImport('mit', 'cadmin-1', Role.COLLEGE_ADMIN, {
+        csvContent: badOnlyCsv,
+        fileName: 'bad.csv',
+        mimeType: 'text/csv',
+        byteSize: Buffer.byteLength(badOnlyCsv),
+        sendInvitationEmails: true,
+        idempotencyKey: 'preflight-zero-key',
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(claimSpy).not.toHaveBeenCalled();
+
+    // 2. Quota-exceeded valid rows must reject WITHOUT claiming reservation
+    const twoValidCsv = [
+      'registerNo,email,displayName',
+      '22CS01,a@mit.edu,Alice',
+      '22CS02,b@mit.edu,Bob',
+    ].join('\n');
+    await expect(
+      bundle.service.commitStudentCsvImport('mit', 'cadmin-1', Role.COLLEGE_ADMIN, {
+        csvContent: twoValidCsv,
+        fileName: 'over-quota.csv',
+        mimeType: 'text/csv',
+        byteSize: Buffer.byteLength(twoValidCsv),
+        sendInvitationEmails: true,
+        idempotencyKey: 'preflight-quota-key',
+      }),
+    ).rejects.toThrow();
+    expect(claimSpy).not.toHaveBeenCalled();
+    expect(bundle.queueAdd).not.toHaveBeenCalled();
+
+    // Caller can fix the CSV and reuse the previously failed key immediately since nothing was claimed
+    const oneValidCsv = 'registerNo,email,displayName\n22CS01,a@mit.edu,Alice';
+    const firstValid = await bundle.service.commitStudentCsvImport(
+      'mit',
+      'cadmin-1',
+      Role.COLLEGE_ADMIN,
+      {
+        csvContent: oneValidCsv,
+        fileName: 'one-valid.csv',
+        mimeType: 'text/csv',
+        byteSize: Buffer.byteLength(oneValidCsv),
+        sendInvitationEmails: true,
+        idempotencyKey: 'preflight-quota-key',
+      },
+    );
+    expect(firstValid.status).toBe('QUEUED');
+    expect(claimSpy).toHaveBeenCalledTimes(1);
+    expect(bundle.queueAdd).toHaveBeenCalledTimes(1);
+
+    // 3. Even if activeUsersCount later hits quota, exact idempotent replay of an already-queued import succeeds without re-enqueuing
+    store.seedDoc('tenantUsage', `mit_${periodKey}`, {
+      tenantId: 'mit',
+      periodKey,
+      activeUsersCount: 250,
+      submissionsCount: 0,
+      aiRequestsCount: 0,
+      storageBytesUsed: 0,
+      computeSecondsUsed: 0,
+    });
+    const replay = await bundle.service.commitStudentCsvImport(
+      'mit',
+      'cadmin-1',
+      Role.COLLEGE_ADMIN,
+      {
+        csvContent: oneValidCsv,
+        fileName: 'one-valid.csv',
+        mimeType: 'text/csv',
+        byteSize: Buffer.byteLength(oneValidCsv),
+        sendInvitationEmails: true,
+        idempotencyKey: 'preflight-quota-key',
+      },
+    );
+    expect(replay.importId).toBe(firstValid.importId);
+    expect(bundle.queueAdd).toHaveBeenCalledTimes(1);
+  });
 });

@@ -551,7 +551,12 @@ export class AcademicsController {
     body: StudentCsvImportBodyInput,
   ): Promise<StudentCsvPreviewReport> {
     const payload = this.extractCsvPayload(file, body);
-    return this.academicsService.previewStudentCsvImport(tenantId, payload);
+    return this.academicsService.previewStudentCsvImport(tenantId, {
+      ...payload,
+      sendInvitationEmails: body.sendInvitationEmails,
+      defaultBatchId: body.defaultBatchId,
+      defaultSectionId: body.defaultSectionId,
+    });
   }
 
   @Post('imports/students/commit')
