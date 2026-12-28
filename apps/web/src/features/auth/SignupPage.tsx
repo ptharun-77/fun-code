@@ -18,11 +18,15 @@ import {
 } from 'lucide-react';
 import { type ReactElement, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { useAuth } from '../../contexts/AuthContext';
 import { getFirebaseAuth } from '../../lib/firebase';
-import { formatBackendAuthError, formatFirebaseAuthError } from './authErrors';
+import {
+  formatAccountStatusError,
+  formatBackendAuthError,
+  formatFirebaseAuthError,
+} from './authErrors';
 import { AuthLayout } from './AuthLayout';
 
 const signUpSchema = z
@@ -47,6 +51,7 @@ export function SignupPage(): ReactElement {
   const { firebaseUser, user, loading, error: authError, refreshProfile, signOut } =
     useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [showPassword, setShowPassword] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -65,6 +70,10 @@ export function SignupPage(): ReactElement {
     },
   });
 
+  const locationState = location.state as {
+    from?: { pathname?: string; search?: string };
+  } | null;
+
   // Only redirect when backend /api/v1/me confirms an ACTIVE user profile.
   const isVerifiedActiveUser =
     !loading &&
@@ -73,10 +82,14 @@ export function SignupPage(): ReactElement {
     user.status === AccountStatus.ACTIVE;
 
   useEffect(() => {
-    if (isVerifiedActiveUser) {
-      navigate('/dashboard', { replace: true });
+    if (!isVerifiedActiveUser) {
+      return;
     }
-  }, [isVerifiedActiveUser, navigate]);
+    const target = locationState?.from?.pathname
+      ? `${locationState.from.pathname}${locationState.from.search ?? ''}`
+      : '/dashboard';
+    navigate(target, { replace: true });
+  }, [isVerifiedActiveUser, locationState, navigate]);
 
   const onSubmit = async (values: SignUpInput): Promise<void> => {
     setSubmitError(null);
@@ -94,6 +107,62 @@ export function SignupPage(): ReactElement {
       setSubmitError(formatFirebaseAuthError(err));
     }
   };
+
+  if (!loading && firebaseUser !== null && user !== null && user.status !== AccountStatus.ACTIVE) {
+    const statusNotice = formatAccountStatusError(user.status);
+    return (
+      <AuthLayout
+        variant="provisioning"
+        title={statusNotice.title}
+        subtitle="Your account cannot enter the workspace right now."
+        footer={
+          <p>
+            Need help?{' '}
+            <Link
+              to="/login"
+              state={locationState}
+              className="rounded font-semibold text-fuchsia-300 transition-colors hover:text-fuchsia-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+            >
+              Return to sign in
+            </Link>
+          </p>
+        }
+      >
+        <div className="space-y-4">
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-900"
+          >
+            <AlertCircle
+              aria-hidden="true"
+              className="mt-0.5 h-4 w-4 shrink-0 text-fc-danger"
+            />
+            <span>{statusNotice.message}</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              leftIcon={<RefreshCw className="h-4 w-4" />}
+              onClick={() => {
+                void refreshProfile();
+              }}
+            >
+              Retry profile sync
+            </Button>
+            <Button
+              variant="ghost"
+              leftIcon={<LogOut className="h-4 w-4" />}
+              onClick={() => {
+                void signOut();
+              }}
+            >
+              Sign out
+            </Button>
+          </div>
+        </div>
+      </AuthLayout>
+    );
+  }
 
   // Firebase account created/signed in, but backend profile not yet provisioned
   if (!loading && firebaseUser !== null && user === null) {
