@@ -122,6 +122,7 @@ export class TenantsController {
   @RequireRoles(Role.SUPER_ADMIN, Role.PLATFORM_ADMIN, Role.COLLEGE_ADMIN)
   @RequirePermissions(Permission.TENANTS_UPDATE)
   @AllowGlobalRoles(Role.SUPER_ADMIN, Role.PLATFORM_ADMIN)
+  @AllowInactiveTenantForGlobalRoles()
   @ApiOperation({ summary: 'Update tenant metadata or plan' })
   @ApiOkResponse({ description: 'Tenant updated' })
   async updateTenant(
@@ -129,13 +130,29 @@ export class TenantsController {
     @Param('tenantId') tenantId: string,
     @Body(new ZodValidationPipe(updateTenantSchema)) body: UpdateTenantInput,
   ): Promise<Tenant> {
-    const actorId = request.auth?.uid ?? 'unknown';
-    const actorRole =
-      request.tenantContext?.role ?? request.auth?.globalRole ?? Role.COLLEGE_ADMIN;
-    return this.tenantsService.updateTenant(tenantId, actorId, actorRole, body, {
-      ipAddress: request.ip,
-      userAgent: request.header('user-agent'),
-    });
+    if (!request.auth) {
+      throw new UnauthorizedException({
+        code: 'AUTH_REQUIRED',
+        message: 'Authentication required',
+      });
+    }
+    const actorRole = request.tenantContext?.role ?? request.auth.globalRole;
+    if (!actorRole) {
+      throw new ForbiddenException({
+        code: 'ROLE_REQUIRED',
+        message: 'An authorized role is required to update a tenant',
+      });
+    }
+    return this.tenantsService.updateTenant(
+      tenantId,
+      request.auth.uid,
+      actorRole,
+      body,
+      {
+        ipAddress: request.ip,
+        userAgent: request.header('user-agent'),
+      },
+    );
   }
 
   @Post(':tenantId/status')

@@ -71,6 +71,19 @@ vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => mockMentorAuth,
 }));
 
+vi.mock('../../contexts/RealtimeContext', () => ({
+  useRealtime: () => ({
+    status: 'ready',
+    isReady: true,
+    lastError: null,
+    readyPayload: null,
+    subscribeToSubmission: vi.fn().mockResolvedValue({ ok: true }),
+    unsubscribeFromSubmission: vi.fn().mockResolvedValue({ ok: true }),
+    onSubmissionStatus: vi.fn(() => () => undefined),
+    onSubmissionResult: vi.fn(() => () => undefined),
+  }),
+}));
+
 function setMentorAuth(overrides: Partial<MockMentorAuthState>): void {
   mockMentorAuth = {
     ...defaultMentorAuth,

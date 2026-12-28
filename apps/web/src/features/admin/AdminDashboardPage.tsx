@@ -29,7 +29,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AppShell } from '../../components/AppShell';
+import { AppShell, TenantScopeSelect } from '../../components/layout';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -55,6 +55,10 @@ interface AnalyticsChartPoint {
   label: string;
   primary: number;
   secondary: number;
+}
+
+function asOptional<T>(value: T): T | undefined {
+  return value;
 }
 
 function formatCount(value: number): string {
@@ -178,8 +182,9 @@ export function AdminDashboardPage(): ReactElement {
   const kpis = useMemo(() => {
     if (isPlatformScope) {
       const p = effectivePlatform;
-      const totalStudents = p?.globalKpis.totalStudents ?? 0;
-      const activeStudents = p?.globalKpis.activeStudents ?? 0;
+      const kpisRaw = p ? asOptional(p.globalKpis) : undefined;
+      const totalStudents = kpisRaw?.totalStudents ?? 0;
+      const activeStudents = kpisRaw?.activeStudents ?? 0;
       const activePct =
         totalStudents > 0
           ? Math.round((activeStudents / totalStudents) * 1000) / 10
@@ -188,11 +193,11 @@ export function AdminDashboardPage(): ReactElement {
         totalStudents,
         activeStudents,
         activePct,
-        thirdCount: p?.globalKpis.totalTenants ?? 0,
+        thirdCount: kpisRaw?.totalTenants ?? 0,
         thirdLabel: 'Colleges',
-        thirdDetail: `${p?.globalKpis.activeTenants ?? 0} active tenants`,
-        submissions: p?.globalKpis.totalSubmissionsProcessed ?? 0,
-        passRate: p?.globalKpis.avgPassRate ?? 0,
+        thirdDetail: `${kpisRaw?.activeTenants ?? 0} active tenants`,
+        submissions: kpisRaw?.totalSubmissionsProcessed ?? 0,
+        passRate: kpisRaw?.avgPassRate ?? 0,
       };
     }
 
@@ -258,7 +263,9 @@ export function AdminDashboardPage(): ReactElement {
       };
     }
 
-    const batchEntries = Object.entries(effectiveTenant.batchHeatmaps);
+    const batchEntries = Object.entries(
+      asOptional(effectiveTenant.batchHeatmaps) ?? {},
+    );
     if (batchEntries.length > 0) {
       return {
         heading: 'Batch Mastery & Learner Breakdown',
@@ -267,7 +274,7 @@ export function AdminDashboardPage(): ReactElement {
         primaryLabel: 'Active Learners',
         secondaryLabel: 'Avg Mastery (%)',
         points: batchEntries.map(([batchId, skillMap]) => {
-          const cells = Object.values(skillMap);
+          const cells = Object.values(asOptional(skillMap) ?? {});
           const avgMastery =
             cells.length > 0
               ? Math.round(
@@ -295,7 +302,7 @@ export function AdminDashboardPage(): ReactElement {
         'Measured learners vs average mastery per skill (current snapshot; multi-period history not yet collected)',
       primaryLabel: 'Learners',
       secondaryLabel: 'Avg Mastery (%)',
-      points: effectiveTenant.skillGapHeatmap.map((entry) => ({
+      points: (asOptional(effectiveTenant.skillGapHeatmap) ?? []).map((entry) => ({
         label: entry.skillId,
         primary: entry.learnerCount,
         secondary: entry.avgMastery,
@@ -317,10 +324,12 @@ export function AdminDashboardPage(): ReactElement {
       return [];
     }
 
-    const batchEntries = Object.entries(effectiveTenant.batchHeatmaps);
+    const batchEntries = Object.entries(
+      asOptional(effectiveTenant.batchHeatmaps) ?? {},
+    );
     return batchEntries
       .map(([batchId, skillMap]) => {
-        const cells = Object.values(skillMap);
+        const cells = Object.values(asOptional(skillMap) ?? {});
         const avg =
           cells.length > 0
             ? Math.round(
@@ -403,19 +412,22 @@ export function AdminDashboardPage(): ReactElement {
 
   return (
     <AppShell
-      title={
+      tenantId={isPlatformScope ? null : (activeTenantId ?? null)}
+      topNavTitle={
         isPlatformScope
           ? 'Platform Analytics Dashboard'
           : 'College Analytics Dashboard'
       }
-      subtitle="Materialized KPI snapshots, 30-day active counts, and normalized Performance Index"
-      activeTenantId={isPlatformScope ? '__platform__' : (activeTenantId ?? '')}
-      onTenantChange={(next) => {
-        setSelectedScope(next);
-      }}
-      availableTenants={scopeOptions}
-      headerActions={
-        <div className="flex items-center gap-2">
+      topNavSubtitle="Materialized KPI snapshots, 30-day active counts, and normalized Performance Index"
+      topNavActions={
+        <div className="flex flex-wrap items-center gap-2">
+          <TenantScopeSelect
+            activeTenantId={isPlatformScope ? '__platform__' : (activeTenantId ?? '')}
+            options={scopeOptions}
+            onChange={(next) => {
+              setSelectedScope(next);
+            }}
+          />
           <Button
             variant="ghost"
             size="sm"

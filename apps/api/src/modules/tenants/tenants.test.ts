@@ -251,8 +251,16 @@ describe('TenantsService & TenantQuotaService', () => {
       ['users', new Map([
         ['padmin-1', { id: 'padmin-1', email: 'pa@io', displayName: 'PA', status: AccountStatus.ACTIVE, globalRole: Role.PLATFORM_ADMIN }],
         ['cadmin-1', { id: 'cadmin-1', email: 'ca@t1', displayName: 'CA', status: AccountStatus.ACTIVE }],
+        ['cadmin-2', { id: 'cadmin-2', email: 'ca@t2', displayName: 'CA2', status: AccountStatus.ACTIVE }],
+        ['student-1', { id: 'student-1', email: 'st@t1', displayName: 'Student', status: AccountStatus.ACTIVE }],
       ])],
-      ['tenants/t1/memberships', new Map([['cadmin-1', { id: 'cadmin-1', tenantId: 't1', userId: 'cadmin-1', role: Role.COLLEGE_ADMIN, status: AccountStatus.ACTIVE }]])],
+      ['tenants/t1/memberships', new Map([
+        ['cadmin-1', { id: 'cadmin-1', tenantId: 't1', userId: 'cadmin-1', role: Role.COLLEGE_ADMIN, status: AccountStatus.ACTIVE }],
+        ['student-1', { id: 'student-1', tenantId: 't1', userId: 'student-1', role: Role.STUDENT, status: AccountStatus.ACTIVE }],
+      ])],
+      ['tenants/t2/memberships', new Map([
+        ['cadmin-2', { id: 'cadmin-2', tenantId: 't2', userId: 'cadmin-2', role: Role.COLLEGE_ADMIN, status: AccountStatus.ACTIVE }],
+      ])],
     ]);
 
     const fsService = {
@@ -346,6 +354,70 @@ describe('TenantsService & TenantQuotaService', () => {
       expect(restoreRes.status).toBe(200);
       const restoreJson = (await restoreRes.json()) as { status: TenantStatus };
       expect(restoreJson.status).toBe(TenantStatus.ACTIVE);
+
+      // Active-tenant update by own College Admin -> 200
+      const activeCadminPatch = await fetch(`${baseUrl}/api/v1/tenants/t1`, {
+        method: 'PATCH',
+        headers: { Authorization: 'Bearer cadmin-1-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'College One Updated' }),
+      });
+      expect(activeCadminPatch.status).toBe(200);
+      expect(((await activeCadminPatch.json()) as { name: string }).name).toBe('College One Updated');
+
+      // Cross-tenant update by College Admin of t2 -> 403
+      const crossTenantPatch = await fetch(`${baseUrl}/api/v1/tenants/t1`, {
+        method: 'PATCH',
+        headers: { Authorization: 'Bearer cadmin-2-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Cross-tenant Tamper' }),
+      });
+      expect(crossTenantPatch.status).toBe(403);
+
+      // Unauthorized Student role -> 403
+      const studentPatch = await fetch(`${baseUrl}/api/v1/tenants/t1`, {
+        method: 'PATCH',
+        headers: { Authorization: 'Bearer student-1-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Student Tamper' }),
+      });
+      expect(studentPatch.status).toBe(403);
+
+      // Re-suspend t1 -> Platform Admin CAN update metadata on suspended tenant (200), while College Admin is blocked (403)
+      const reSuspendRes = await fetch(`${baseUrl}/api/v1/tenants/t1/status`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer padmin-1-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: TenantStatus.SUSPENDED, reason: 'Maintenance hold' }),
+      });
+      expect(reSuspendRes.status).toBe(200);
+
+      const suspendedCadminPatch = await fetch(`${baseUrl}/api/v1/tenants/t1`, {
+        method: 'PATCH',
+        headers: { Authorization: 'Bearer cadmin-1-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Should Be Blocked' }),
+      });
+      expect(suspendedCadminPatch.status).toBe(403);
+
+      const suspendedPadminPatch = await fetch(`${baseUrl}/api/v1/tenants/t1`, {
+        method: 'PATCH',
+        headers: { Authorization: 'Bearer padmin-1-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Suspended Metadata Updated', plan: 'college-pro' }),
+      });
+      expect(suspendedPadminPatch.status).toBe(200);
+      expect(((await suspendedPadminPatch.json()) as { name: string }).name).toBe('Suspended Metadata Updated');
+
+      // Archive t1 -> Platform Admin CAN also update metadata on archived tenant (200)
+      const archiveRes = await fetch(`${baseUrl}/api/v1/tenants/t1/status`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer padmin-1-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: TenantStatus.ARCHIVED, reason: 'Annual archive' }),
+      });
+      expect(archiveRes.status).toBe(200);
+
+      const archivedPadminPatch = await fetch(`${baseUrl}/api/v1/tenants/t1`, {
+        method: 'PATCH',
+        headers: { Authorization: 'Bearer padmin-1-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Archived Metadata Note' }),
+      });
+      expect(archivedPadminPatch.status).toBe(200);
+      expect(((await archivedPadminPatch.json()) as { name: string }).name).toBe('Archived Metadata Note');
     } finally {
       await app.close();
       vi.restoreAllMocks();

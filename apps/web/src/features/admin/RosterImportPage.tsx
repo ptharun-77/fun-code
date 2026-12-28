@@ -21,7 +21,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { AppShell } from '../../components/AppShell';
+import { AppShell, TenantScopeSelect } from '../../components/layout';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -357,17 +357,22 @@ export function RosterImportPage(): ReactElement {
 
   return (
     <AppShell
-      title="Bulk Student Roster Import"
-      subtitle="Upload CSV (max 5 MB), inspect dry-run validation rows, and commit idempotently"
-      activeTenantId={tenantId}
-      availableTenants={availableTenants}
-      onTenantChange={(next) => {
-        setSelectedTenantId(next);
-        setPreview(null);
-        setPreviewLock(null);
-        setCommitResult(null);
-        setJobStatus(null);
-      }}
+      tenantId={tenantId || null}
+      topNavTitle="Bulk Student Roster Import"
+      topNavSubtitle="Upload CSV (max 5 MB), inspect dry-run validation rows, and commit idempotently"
+      topNavActions={
+        <TenantScopeSelect
+          activeTenantId={tenantId}
+          options={availableTenants}
+          onChange={(next) => {
+            setSelectedTenantId(next);
+            setPreview(null);
+            setPreviewLock(null);
+            setCommitResult(null);
+            setJobStatus(null);
+          }}
+        />
+      }
     >
       {!tenantId && (
         <Card role="alert" className="border-red-200 bg-red-50/80">

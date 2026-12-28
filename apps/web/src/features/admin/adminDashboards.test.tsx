@@ -80,6 +80,19 @@ vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => mockAuthState,
 }));
 
+vi.mock('../../contexts/RealtimeContext', () => ({
+  useRealtime: () => ({
+    status: 'ready',
+    isReady: true,
+    lastError: null,
+    readyPayload: null,
+    subscribeToSubmission: vi.fn().mockResolvedValue({ ok: true }),
+    unsubscribeFromSubmission: vi.fn().mockResolvedValue({ ok: true }),
+    onSubmissionStatus: vi.fn(() => () => undefined),
+    onSubmissionResult: vi.fn(() => () => undefined),
+  }),
+}));
+
 vi.mock('recharts', async () => {
   const actual = await vi.importActual<typeof import('recharts')>('recharts');
   return {

@@ -21,3 +21,8 @@ export {
   UserMenu,
   type UserMenuProps,
 } from './UserMenu';
+export {
+  TenantScopeSelect,
+  type TenantScopeOption,
+  type TenantScopeSelectProps,
+} from './TenantScopeSelect';

@@ -10,7 +10,7 @@ import {
   Search,
 } from 'lucide-react';
 import { type FormEvent, type ReactElement, useMemo, useState } from 'react';
-import { AppShell } from '../../components/AppShell';
+import { AppShell } from '../../components/layout';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { isGlobalAdminRole } from '../../lib/apiClient';
@@ -275,9 +275,10 @@ export function TenantManagementPage(): ReactElement {
 
   return (
     <AppShell
-      title="Tenant & Quota Management"
-      subtitle="Create, suspend, or restore college tenants and monitor 70% / 85% / 100% quota alerts"
-      headerActions={
+      tenantId={null}
+      topNavTitle="Tenant & Quota Management"
+      topNavSubtitle="Create, suspend, or restore college tenants and monitor 70% / 85% / 100% quota alerts"
+      topNavActions={
         <Button
           variant="primary"
           size="sm"

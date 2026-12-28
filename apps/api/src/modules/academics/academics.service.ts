@@ -937,6 +937,14 @@ export class AcademicsService {
     const evaluated = await this.evaluateStudentCsvImport(tenantId, input);
     const { parsedRowsLength, report, quotaLimit } = evaluated;
 
+    if (report.validCount === 0) {
+      throw new BadRequestException({
+        code: 'NO_VALID_ROSTER_ROWS',
+        message:
+          'CSV upload contains zero valid new student rows to import',
+      });
+    }
+
     const importId = `imp_${createHash('sha256')
       .update(`${tenantId}:${input.idempotencyKey}`)
       .digest('hex')
@@ -958,6 +966,19 @@ export class AcademicsService {
         }),
       )
       .digest('hex');
+
+    try {
+      await this.tenantQuotaService.assertWithinQuota(
+        tenantId,
+        'activeUsers',
+        report.validCount,
+      );
+    } catch (quotaError) {
+      const existing = await this.repo.findImportRecord(tenantId, importId);
+      if (!existing || existing['payloadHash'] !== payloadHash) {
+        throw quotaError;
+      }
+    }
 
     const claim = await this.repo.claimOrGetQueuedImport(tenantId, {
       importId,
@@ -1006,20 +1027,6 @@ export class AcademicsService {
 
     let resolvedJobId = deterministicJobId;
     try {
-      if (report.validCount === 0) {
-        throw new BadRequestException({
-          code: 'NO_VALID_ROSTER_ROWS',
-          message:
-            'CSV upload contains zero valid new student rows to import',
-        });
-      }
-
-      await this.tenantQuotaService.assertWithinQuota(
-        tenantId,
-        'activeUsers',
-        report.validCount,
-      );
-
       const job = await this.queueService.rosterImportsQueue.add(
         'import-students',
         jobPayload,

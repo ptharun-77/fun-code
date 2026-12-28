@@ -10,7 +10,7 @@ import {
   Search,
 } from 'lucide-react';
 import { type ReactElement, useMemo, useState } from 'react';
-import { AppShell } from '../../components/AppShell';
+import { AppShell } from '../../components/layout';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -121,9 +121,10 @@ export function AuditLogsPage(): ReactElement {
 
   return (
     <AppShell
-      title="Security Audit Logs"
-      subtitle="Immutable append-only audit trail with cursor pagination and formula-safe CSV export"
-      headerActions={
+      tenantId={globalAdmin ? null : effectiveTenantFilter || null}
+      topNavTitle="Security Audit Logs"
+      topNavSubtitle="Immutable append-only audit trail with cursor pagination and formula-safe CSV export"
+      topNavActions={
         <Button
           variant="secondary"
           size="sm"

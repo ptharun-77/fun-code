@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { type FormEvent, type ReactElement, useMemo, useState } from 'react';
-import { AppShell } from '../../components/AppShell';
+import { AppShell, TenantScopeSelect } from '../../components/layout';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -326,17 +326,22 @@ export function MentorDashboardPage(): ReactElement {
 
   return (
     <AppShell
-      title="Mentor Intervention Dashboard"
-      subtitle="Monitor assigned students, inspect weak-topic heatmaps, and assign targeted Student 360 interventions"
-      activeTenantId={tenantId}
-      availableTenants={activeMentorMemberships.map((m) => ({
-        id: m.tenantId,
-        name: m.tenantId,
-      }))}
-      onTenantChange={(next) => {
-        setSelectedTenantId(next);
-        setSelectedStudentId(null);
-      }}
+      tenantId={tenantId || null}
+      topNavTitle="Mentor Intervention Dashboard"
+      topNavSubtitle="Monitor assigned students, inspect weak-topic heatmaps, and assign targeted Student 360 interventions"
+      topNavActions={
+        <TenantScopeSelect
+          activeTenantId={tenantId}
+          options={activeMentorMemberships.map((m) => ({
+            id: m.tenantId,
+            name: m.tenantId,
+          }))}
+          onChange={(next) => {
+            setSelectedTenantId(next);
+            setSelectedStudentId(null);
+          }}
+        />
+      }
     >
       {!tenantId && (
         <Card role="alert" className="border-red-200 bg-red-50/80">

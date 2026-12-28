@@ -36,12 +36,39 @@ const SignupPageRoute = lazyRoute(async () => {
   const m = await import('./features/auth/SignupPage');
   return { default: m.SignupPage };
 });
+const AcceptInviteRoute = lazyRoute(async () => {
+  const m = await import('./features/auth/AcceptInvitePage');
+  return { default: m.AcceptInvitePage };
+});
+const PublicVerifyCertificateRoute = lazyRoute(
+  () => import('./features/certificates/PublicVerifyCertificateRoute'),
+);
 const StudentDashboardRoute = lazyRoute(
   () => import('./features/student-dashboard/StudentDashboardPage'),
 );
 const CodingWorkspaceRoute = lazyRoute(
   () => import('./features/workspace/CodingWorkspacePage'),
 );
+const AiCoachRoute = lazyRoute(async () => {
+  const m = await import('./routes/FeatureRouteWrappers');
+  return { default: m.AiCoachRouteView };
+});
+const AssignmentsRoute = lazyRoute(async () => {
+  const m = await import('./routes/FeatureRouteWrappers');
+  return { default: m.AssignmentsRouteView };
+});
+const ContestsRoute = lazyRoute(async () => {
+  const m = await import('./features/contests/ContestsPage');
+  return { default: m.ContestsPage };
+});
+const LeaderboardRoute = lazyRoute(async () => {
+  const m = await import('./routes/FeatureRouteWrappers');
+  return { default: m.LeaderboardRouteView };
+});
+const CertificateBuilderRoute = lazyRoute(async () => {
+  const m = await import('./routes/FeatureRouteWrappers');
+  return { default: m.CertificateBuilderRouteView };
+});
 const ProfileRoute = lazyRoute(
   () => import('./features/profile/ProfilePage'),
 );
@@ -50,6 +77,9 @@ const SettingsRoute = lazyRoute(
 );
 const AdminDashboardRoute = lazyRoute(
   () => import('./features/admin/AdminDashboardPage'),
+);
+const AdminUsersRoute = lazyRoute(
+  () => import('./routes/AdminUsersRouteView'),
 );
 const RosterImportRoute = lazyRoute(
   () => import('./features/admin/RosterImportPage'),
@@ -151,6 +181,22 @@ export function AppRoutes(): ReactElement {
             </PublicRoute>
           }
         />
+        <Route
+          path="/invite/:token"
+          element={
+            <PublicRoute>
+              <AcceptInviteRoute />
+            </PublicRoute>
+          }
+        />
+        <Route
+          path="/certificates/verify/:certificateId"
+          element={
+            <PublicRoute>
+              <PublicVerifyCertificateRoute />
+            </PublicRoute>
+          }
+        />
 
         {/* Authenticated Student & Workspace Routes (V1–V5) */}
         <Route
@@ -182,6 +228,54 @@ export function AppRoutes(): ReactElement {
           element={
             <AuthenticatedRoute>
               <CodingWorkspaceRoute />
+            </AuthenticatedRoute>
+          }
+        />
+        <Route
+          path="/ai-mentor"
+          element={
+            <AuthenticatedRoute>
+              <AiCoachRoute />
+            </AuthenticatedRoute>
+          }
+        />
+        <Route
+          path="/assignments"
+          element={
+            <AuthenticatedRoute>
+              <AssignmentsRoute />
+            </AuthenticatedRoute>
+          }
+        />
+        <Route
+          path="/contests"
+          element={
+            <AuthenticatedRoute>
+              <ContestsRoute />
+            </AuthenticatedRoute>
+          }
+        />
+        <Route
+          path="/leaderboard"
+          element={
+            <AuthenticatedRoute>
+              <LeaderboardRoute />
+            </AuthenticatedRoute>
+          }
+        />
+        <Route
+          path="/certificates"
+          element={
+            <AuthenticatedRoute>
+              <CertificateBuilderRoute />
+            </AuthenticatedRoute>
+          }
+        />
+        <Route
+          path="/certificates/builder"
+          element={
+            <AuthenticatedRoute>
+              <CertificateBuilderRoute />
             </AuthenticatedRoute>
           }
         />
@@ -220,7 +314,34 @@ export function AppRoutes(): ReactElement {
         />
         <Route
           path="/admin/analytics"
-          element={<Navigate to="/admin/dashboard" replace />}
+          element={
+            <ActiveRoleGuard
+              allowedRoles={[
+                Role.SUPER_ADMIN,
+                Role.PLATFORM_ADMIN,
+                Role.COLLEGE_ADMIN,
+                Role.COLLEGE_COORDINATOR,
+              ]}
+            >
+              <AdminDashboardRoute />
+            </ActiveRoleGuard>
+          }
+        />
+        <Route
+          path="/admin/users"
+          element={
+            <ActiveRoleGuard
+              allowedRoles={[
+                Role.SUPER_ADMIN,
+                Role.PLATFORM_ADMIN,
+                Role.COLLEGE_ADMIN,
+                Role.COLLEGE_COORDINATOR,
+                Role.MENTOR,
+              ]}
+            >
+              <AdminUsersRoute />
+            </ActiveRoleGuard>
+          }
         />
         <Route
           path="/admin/rosterimport"
