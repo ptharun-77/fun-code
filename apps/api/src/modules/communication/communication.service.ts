@@ -118,6 +118,37 @@ export class CommunicationService {
     return { id: notificationId, read: true };
   }
 
+  async getPreferences(
+    tenantId: string,
+    userId: string,
+  ): Promise<NotificationPreferencesInput> {
+    const prefId = `${tenantId}_${userId}`;
+    const snap = await this.firestore
+      .collection('notificationPreferences')
+      .doc(prefId)
+      .get();
+
+    const data = snap.exists ? (snap.data() ?? {}) : {};
+    return {
+      inAppEnabled:
+        typeof data['inAppEnabled'] === 'boolean' ? data['inAppEnabled'] : true,
+      emailEnabled:
+        typeof data['emailEnabled'] === 'boolean' ? data['emailEnabled'] : true,
+      contestUpdates:
+        typeof data['contestUpdates'] === 'boolean'
+          ? data['contestUpdates']
+          : true,
+      assignmentReminders:
+        typeof data['assignmentReminders'] === 'boolean'
+          ? data['assignmentReminders']
+          : true,
+      certificateIssued:
+        typeof data['certificateIssued'] === 'boolean'
+          ? data['certificateIssued']
+          : true,
+    };
+  }
+
   async updatePreferences(
     tenantId: string,
     userId: string,

@@ -101,7 +101,19 @@ export class CertificatesController {
     return this.certificatesService.updateTemplate(tenantId, templateId, body);
   }
 
-  // --- Generate / Revoke / Public Verify ---
+  // --- Student Certificate Listing / Generate / Revoke / Public Verify ---
+
+  @Get('certificates')
+  @ApiBearerAuth()
+  @ApiHeader({ name: 'x-tenant-id', required: true })
+  @RequireTenant()
+  @ApiOperation({ summary: 'List issued certificates for the authenticated user' })
+  async listMyCertificates(
+    @Req() request: AppRequest,
+  ): Promise<CertificateRecord[]> {
+    const { auth, tenantId } = this.requireContext(request);
+    return this.certificatesService.listCertificatesForUser(tenantId, auth.uid);
+  }
 
   @Post('certificates/generate')
   @ApiBearerAuth()

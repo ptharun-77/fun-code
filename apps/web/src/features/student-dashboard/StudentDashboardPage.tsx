@@ -1,10 +1,18 @@
-import { AccountStatus } from '@fun-code/contracts';
+import {
+  AccountStatus,
+  type Assignment,
+  type Certificate,
+  type Contest,
+  type CursorPaginationResult,
+  type Submission,
+} from '@fun-code/contracts';
 import { Button, Skeleton } from '@fun-code/ui';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import { type ReactElement, useMemo } from 'react';
+import { type ReactElement, useCallback, useEffect, useMemo, useState } from 'react';
 import { AppShell } from '../../components/layout';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRealtime } from '../../contexts/RealtimeContext';
+import { apiRequestJson } from '../../lib/apiClient';
 import { StudentDashboardSections } from './StudentDashboardSections';
 import { StudentDashboardWelcome } from './StudentDashboardWelcome';
 import type { StudentDashboardData } from './types';
@@ -14,10 +22,12 @@ export interface StudentDashboardPageProps {
 }
 
 export function StudentDashboardContent({
-  data = {},
+  data,
 }: StudentDashboardPageProps): ReactElement {
-  const { user, memberships, loading, error, refreshProfile } = useAuth();
+  const { firebaseUser, user, memberships, loading, error, refreshProfile } =
+    useAuth();
   const { status: realtimeStatus } = useRealtime();
+  const [liveData, setLiveData] = useState<StudentDashboardData>({});
 
   const primaryMembership = useMemo(
     () =>
@@ -26,6 +36,82 @@ export function StudentDashboardContent({
       null,
     [memberships],
   );
+
+  const loadLiveDashboard = useCallback(async () => {
+    const tenantId = primaryMembership?.tenantId ?? user?.defaultTenantId ?? '';
+    if (
+      data !== undefined ||
+      !firebaseUser ||
+      typeof firebaseUser.getIdToken !== 'function' ||
+      !user?.id ||
+      !tenantId
+    ) {
+      return;
+    }
+    setLiveData((prev) => ({ ...prev, isLoading: true, error: null }));
+    const [assignRes, subRes, contestRes, certRes, s360Res] =
+      await Promise.allSettled([
+        apiRequestJson<Assignment[]>('/api/v1/assignments', {
+          tenantId,
+          firebaseUser,
+        }),
+        apiRequestJson<CursorPaginationResult<Submission> | Submission[]>(
+          '/api/v1/submissions?limit=10',
+          { tenantId, firebaseUser },
+        ),
+        apiRequestJson<Contest[]>('/api/v1/contests', {
+          tenantId,
+          firebaseUser,
+        }),
+        apiRequestJson<Certificate[]>('/api/v1/certificates', {
+          tenantId,
+          firebaseUser,
+        }),
+        apiRequestJson<{ skills?: Array<{ skillId?: string; skillName?: string }> }>(
+          `/api/v1/students/${encodeURIComponent(user.id)}/360`,
+          { tenantId, firebaseUser },
+        ),
+      ]);
+
+    const submissions =
+      subRes.status === 'fulfilled'
+        ? Array.isArray(subRes.value)
+          ? subRes.value
+          : subRes.value.items
+        : undefined;
+    const skills =
+      s360Res.status === 'fulfilled' && Array.isArray(s360Res.value.skills)
+        ? s360Res.value.skills
+            .map((s) => s.skillName ?? s.skillId ?? '')
+            .filter(Boolean)
+        : undefined;
+
+    const allFailed =
+      assignRes.status === 'rejected' &&
+      subRes.status === 'rejected' &&
+      contestRes.status === 'rejected';
+
+    setLiveData({
+      assignments: assignRes.status === 'fulfilled' ? assignRes.value : [],
+      submissions: submissions ?? [],
+      contests: contestRes.status === 'fulfilled' ? contestRes.value : [],
+      certificates: certRes.status === 'fulfilled' ? certRes.value : [],
+      skills: skills ?? [],
+      isLoading: false,
+      error: allFailed
+        ? 'Unable to load dashboard activity from the backend API.'
+        : null,
+      onRetry: () => {
+        void loadLiveDashboard();
+      },
+    });
+  }, [data, firebaseUser, primaryMembership?.tenantId, user?.defaultTenantId, user?.id]);
+
+  useEffect(() => {
+    void loadLiveDashboard();
+  }, [loadLiveDashboard]);
+
+  const effectiveData = data ?? liveData;
 
   if (loading) {
     return (
@@ -76,7 +162,7 @@ export function StudentDashboardContent({
         realtimeStatus={realtimeStatus}
       />
       <StudentDashboardSections
-        data={data}
+        data={effectiveData}
         primaryMembership={primaryMembership}
       />
     </div>

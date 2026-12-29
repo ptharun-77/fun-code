@@ -64,11 +64,48 @@ export const upsertStudentProfileSchema = z
   })
   .strict();
 
-export const acceptInvitationSchema = z
+export const acceptInvitationByTokenSchema = z
+  .object({
+    token: nonEmptyStringSchema,
+  })
+  .strict();
+
+export const acceptInvitationByTenantSchema = z
   .object({
     tenantId: nonEmptyStringSchema,
   })
   .strict();
+
+export const acceptInvitationSchema = z.union([
+  acceptInvitationByTokenSchema,
+  acceptInvitationByTenantSchema,
+]);
+
+export const updateMeSchema = z
+  .object({
+    displayName: z.string().trim().min(2).max(120).optional(),
+    rollNumber: z.string().trim().max(64).optional(),
+    department: z.string().trim().max(120).optional(),
+    batch: z.string().trim().max(64).optional(),
+    graduationYear: z.number().int().min(2000).max(2100).optional(),
+    preferredLanguage: z.nativeEnum(ProgrammingLanguage).optional(),
+    bio: z.string().trim().max(500).optional(),
+    goals: z.string().trim().max(500).optional(),
+    githubUrl: z.string().trim().max(300).optional(),
+    linkedinUrl: z.string().trim().max(300).optional(),
+    portfolioUrl: z.string().trim().max(300).optional(),
+    privacy: z
+      .object({
+        showProfileOnLeaderboard: z.boolean().optional(),
+        shareLearningSignals: z.boolean().optional(),
+        allowMentorVisibility: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+export type UpdateMeInput = z.infer<typeof updateMeSchema>;
 
 export type SignInInput = z.infer<typeof signInSchema>;
 export type CreateUserInput = z.infer<typeof createUserSchema>;

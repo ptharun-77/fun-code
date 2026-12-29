@@ -71,6 +71,24 @@ export async function autosaveAssessmentAttempt(params: {
   return (await res.json()) as ServerAssessmentAttempt;
 }
 
+export async function fetchAssessmentAttempt(params: {
+  attemptId: string;
+  accessToken: string;
+  tenantId: string;
+}): Promise<ServerAssessmentAttempt> {
+  const res = await fetch(
+    `${getWebEnv().apiBaseUrl}/api/v1/assessment-attempts/${encodeURIComponent(params.attemptId)}`,
+    {
+      method: 'GET',
+      headers: buildHeaders(params.accessToken, params.tenantId),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to fetch attempt (HTTP ${res.status}).`);
+  }
+  return (await res.json()) as ServerAssessmentAttempt;
+}
+
 export async function submitAssessmentAttempt(params: {
   attemptId: string;
   accessToken: string;

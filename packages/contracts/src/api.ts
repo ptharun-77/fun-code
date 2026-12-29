@@ -1,3 +1,6 @@
+import type { Membership } from './entities.js';
+import type { Role } from './enums.js';
+
 export interface ApiErrorEnvelope {
   code: string;
   message: string;
@@ -47,4 +50,23 @@ export interface HealthCheckPayload {
   status: 'ok' | 'degraded';
   service: string;
   timestamp: string;
+}
+
+export interface InvitationPreviewDto {
+  tenantId: string;
+  tenantName: string;
+  role: Role;
+  invitedEmail?: string;
+  expiresAt?: string;
+}
+
+export type InvitationPreviewResponse =
+  | { status: 'valid'; invitation: InvitationPreviewDto }
+  | { status: 'invalid'; message: string }
+  | { status: 'expired'; message: string }
+  | { status: 'already_accepted'; message: string };
+
+export interface AcceptInvitationResponse {
+  membership: Membership;
+  activatedAt: string;
 }

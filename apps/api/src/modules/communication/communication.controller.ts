@@ -42,6 +42,15 @@ export class CommunicationController {
     return this.communicationService.listNotifications(tenantId, auth.uid);
   }
 
+  @Get('preferences')
+  @ApiOperation({ summary: 'Get notification preferences for current user' })
+  async getPreferences(
+    @Req() request: AppRequest,
+  ): Promise<NotificationPreferencesInput> {
+    const { auth, tenantId } = this.requireContext(request);
+    return this.communicationService.getPreferences(tenantId, auth.uid);
+  }
+
   @Patch('preferences')
   @ApiOperation({ summary: 'Update notification preferences' })
   async updatePreferences(

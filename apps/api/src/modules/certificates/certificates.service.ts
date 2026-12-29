@@ -149,7 +149,29 @@ export class CertificatesService {
     };
   }
 
-  // --- Generate / Revoke / Public Verify ---
+  // --- Student Certificate Listing / Generate / Revoke / Public Verify ---
+
+  async listCertificatesForUser(
+    tenantId: string,
+    userId: string,
+  ): Promise<CertificateRecord[]> {
+    const snap = await this.firestore
+      .collection('certificates')
+      .where('tenantId', '==', tenantId)
+      .where('userId', '==', userId)
+      .limit(50)
+      .get();
+
+    return snap.docs.map((doc) => {
+      const data = doc.data();
+      return {
+        ...data,
+        id: doc.id,
+        certificateId: String(data['certificateId'] ?? doc.id),
+        issuedAt: this.firestore.normalizeTimestamp(data['issuedAt']),
+      } as CertificateRecord;
+    });
+  }
 
   async generateCertificate(
     tenantId: string,

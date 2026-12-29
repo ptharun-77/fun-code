@@ -12,7 +12,11 @@ import * as admin from 'firebase-admin';
 import { FirestoreService } from '../../../common/firestore/firestore.service';
 import type { AppRequest } from '../../../common/types/request-context';
 import { FirebaseAdminService } from '../../../firebase/firebase-admin.service';
-import { IS_PUBLIC_KEY, OPTIONAL_AUTH_KEY } from '../decorators/auth.decorators';
+import {
+  ALLOW_UNPROVISIONED_AUTH_KEY,
+  IS_PUBLIC_KEY,
+  OPTIONAL_AUTH_KEY,
+} from '../decorators/auth.decorators';
 
 interface UserDocumentData {
   email?: string;
@@ -93,12 +97,28 @@ export class FirebaseAuthGuard implements CanActivate {
       });
     }
 
+    const allowUnprovisioned = this.reflector.getAllAndOverride<boolean>(
+      ALLOW_UNPROVISIONED_AUTH_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+
     const userSnap = await this.firestore
       .collection('users')
       .doc(decoded.uid)
       .get();
 
     if (!userSnap.exists) {
+      if (allowUnprovisioned) {
+        request.auth = {
+          uid: decoded.uid,
+          email: decoded.email ?? '',
+          displayName: decoded.email ?? decoded.uid,
+          accountStatus: AccountStatus.INVITED,
+          emailVerified: decoded.email_verified === true,
+          isProvisioned: false,
+        };
+        return true;
+      }
       throw new UnauthorizedException({
         code: 'USER_NOT_FOUND',
         message: 'Authenticated user profile does not exist',
@@ -124,6 +144,8 @@ export class FirebaseAuthGuard implements CanActivate {
       email: userData?.email ?? decoded.email ?? '',
       displayName: userData?.displayName ?? decoded.email ?? decoded.uid,
       accountStatus: status,
+      emailVerified: decoded.email_verified === true,
+      isProvisioned: true,
       globalRole: userData?.globalRole,
       defaultTenantId: userData?.defaultTenantId,
     };

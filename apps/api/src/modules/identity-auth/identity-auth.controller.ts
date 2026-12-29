@@ -1,6 +1,9 @@
+import type { InvitationPreviewResponse } from '@fun-code/contracts';
 import {
   acceptInvitationSchema,
   type AcceptInvitationInput,
+  type UpdateMeInput,
+  updateMeSchema,
 } from '@fun-code/validation';
 import {
   Body,
@@ -8,6 +11,8 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Param,
+  Patch,
   Post,
   Req,
   UnauthorizedException,
@@ -22,6 +27,7 @@ import { RateLimit } from '../../common/guards/rate-limit.guard';
 import { Idempotent } from '../../common/interceptors/idempotency.interceptor';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import type { AppRequest } from '../../common/types/request-context';
+import { AllowUnprovisionedAuth, Public } from './decorators/auth.decorators';
 import {
   IdentityAuthService,
   type AcceptInvitationResult,
@@ -48,7 +54,35 @@ export class IdentityAuthController {
     return this.identityAuthService.getMe(request.auth);
   }
 
+  @Patch('me')
+  @ApiOperation({ summary: 'Update current user profile and privacy settings' })
+  @ApiOkResponse({ description: 'Updated user profile and memberships' })
+  async updateMe(
+    @Req() request: AppRequest,
+    @Body(new ZodValidationPipe(updateMeSchema)) body: UpdateMeInput,
+  ): Promise<MeResponse> {
+    if (!request.auth) {
+      throw new UnauthorizedException({
+        code: 'AUTH_REQUIRED',
+        message: 'Authentication required',
+      });
+    }
+    const tenantId = request.header('x-tenant-id')?.trim() || undefined;
+    return this.identityAuthService.updateMe(request.auth, tenantId, body);
+  }
+
+  @Public()
+  @Get('auth/invitations/:token')
+  @RateLimit('auth')
+  @ApiOperation({ summary: 'Preview invitation metadata by token' })
+  async previewInvitation(
+    @Param('token') token: string,
+  ): Promise<InvitationPreviewResponse> {
+    return this.identityAuthService.previewInvitation(token);
+  }
+
   @Post('auth/invitations/accept')
+  @AllowUnprovisionedAuth()
   @HttpCode(HttpStatus.OK)
   @RateLimit('auth')
   @Idempotent()

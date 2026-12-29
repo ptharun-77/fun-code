@@ -15,9 +15,9 @@ import { useAuth } from '../../contexts/AuthContext';
 import { AuthLayout } from './AuthLayout';
 import {
   type AcceptInvitationByTokenResult,
+  apiInvitationService,
   type InvitationPreviewResult,
   type InvitationService,
-  unconfiguredInvitationService,
 } from './invitationService';
 
 export interface AcceptInvitePageProps {
@@ -54,7 +54,7 @@ function formatExpiry(iso?: string): string | null {
 }
 
 export function AcceptInvitePage({
-  invitationService = unconfiguredInvitationService,
+  invitationService = apiInvitationService,
 }: AcceptInvitePageProps): ReactElement {
   const { token: rawToken } = useParams<{ token: string }>();
   const token = rawToken?.trim() ?? '';

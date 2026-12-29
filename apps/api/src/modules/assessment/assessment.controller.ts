@@ -141,6 +141,16 @@ export class AssessmentController {
     return this.assessmentService.startAttempt(tenantId, auth.uid, assessmentId);
   }
 
+  @Get('assessment-attempts/:attemptId')
+  @ApiOperation({ summary: 'Retrieve an owned assessment attempt for resume' })
+  async getAttempt(
+    @Req() request: AppRequest,
+    @Param('attemptId') attemptId: string,
+  ): Promise<AssessmentAttemptRecord> {
+    const { auth, tenantId } = this.requireContext(request);
+    return this.assessmentService.getAttempt(tenantId, auth.uid, attemptId);
+  }
+
   @Patch('assessment-attempts/:attemptId/autosave')
   @ApiOperation({ summary: 'Autosave assessment attempt answers' })
   async autosaveAttempt(

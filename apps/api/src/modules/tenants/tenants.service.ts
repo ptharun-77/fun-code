@@ -21,7 +21,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { FirestoreService } from '../../common/firestore/firestore.service';
 import { EMAIL_PORT, type EmailPort } from '../../common/ports/email.port';
 import type { VerifiedAuthContext } from '../../common/types/request-context';
@@ -301,6 +301,10 @@ export class TenantsService {
       });
     }
 
+    const rawToken = randomBytes(24).toString('base64url');
+    const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
     const membershipPayload: Record<string, unknown> = {
       id: userId,
       tenantId,
@@ -308,6 +312,9 @@ export class TenantsService {
       role: input.role,
       status: AccountStatus.INVITED,
       invitedBy: actorId,
+      invitedEmail: normalizedEmail,
+      invitationTokenHash: tokenHash,
+      invitationExpiresAt: expiresAt,
       createdAt: serverTs,
       updatedAt: serverTs,
     };
@@ -318,10 +325,43 @@ export class TenantsService {
 
     await membershipRef.set(membershipPayload);
 
+    const invitationPayload: Record<string, unknown> = {
+      id: tokenHash,
+      tokenHash,
+      tenantId,
+      tenantName: tenant.name,
+      invitedEmail: normalizedEmail,
+      role: input.role,
+      placeholderUserId: userId,
+      invitedBy: actorId,
+      status: 'PENDING',
+      expiresAt,
+      createdAt: serverTs,
+      updatedAt: serverTs,
+    };
+    if (input.department !== undefined) {
+      invitationPayload['department'] = input.department;
+    }
+
+    await Promise.all([
+      this.firestore
+        .collection('tenants')
+        .doc(tenantId)
+        .collection('invitations')
+        .doc(tokenHash)
+        .set(invitationPayload),
+      this.firestore.collection('invitationTokens').doc(tokenHash).set({
+        tokenHash,
+        tenantId,
+        expiresAt,
+        createdAt: serverTs,
+      }),
+    ]);
+
     await this.emailPort.sendEmail({
       to: normalizedEmail,
       subject: `You are invited to ${tenant.name} on FUN CODE`,
-      text: `You have been invited as ${input.role} to join ${tenant.name} (tenant: ${tenantId}).`,
+      text: `You have been invited as ${input.role} to join ${tenant.name} (tenant: ${tenantId}). Accept your invitation at: /invite/${rawToken}`,
     });
 
     await this.auditLogService.record({
