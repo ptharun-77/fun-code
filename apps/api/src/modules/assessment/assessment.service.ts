@@ -247,6 +247,14 @@ export class AssessmentService {
     };
   }
 
+  async getAttempt(
+    tenantId: string,
+    uid: string,
+    attemptId: string,
+  ): Promise<AssessmentAttemptRecord> {
+    return this.requireOwnedAttempt(tenantId, uid, attemptId);
+  }
+
   async autosaveAttempt(
     tenantId: string,
     uid: string,

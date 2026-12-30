@@ -1,9 +1,16 @@
-import type { CursorPaginationResult, Submission } from '@fun-code/contracts';
+import type {
+  CursorPaginationResult,
+  Problem,
+  Submission,
+} from '@fun-code/contracts';
 import { getWebEnv } from '../../lib/env';
 import type {
   CreateSubmissionResponse,
   RuntimeOption,
+  SampleRunRequest,
+  SampleRunResult,
   SubmitCodePayload,
+  WorkspaceProblemBundle,
 } from './types';
 
 function createIdempotencyKey(): string {
@@ -89,6 +96,77 @@ export async function fetchWorkspaceSubmissions(
 
   const items = Array.isArray(result) ? result : result.items;
   return problemId ? items.filter((item) => item.problemId === problemId) : items;
+}
+
+export async function fetchWorkspaceProblems(
+  idToken: string,
+  tenantId?: string,
+  signal?: AbortSignal,
+): Promise<Problem[]> {
+  const { apiBaseUrl } = getWebEnv();
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${idToken}`,
+    Accept: 'application/json',
+  };
+  if (tenantId) {
+    headers['x-tenant-id'] = tenantId;
+  }
+  const response = await fetch(`${apiBaseUrl}/api/v1/problems`, {
+    method: 'GET',
+    headers,
+    signal,
+  });
+  const result = await parseJsonOrThrow<{ items: Problem[] } | Problem[]>(
+    response,
+  );
+  return Array.isArray(result) ? result : result.items;
+}
+
+export async function fetchWorkspaceProblemBundle(
+  idToken: string,
+  slugOrId: string,
+  tenantId?: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceProblemBundle> {
+  const { apiBaseUrl } = getWebEnv();
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${idToken}`,
+    Accept: 'application/json',
+  };
+  if (tenantId) {
+    headers['x-tenant-id'] = tenantId;
+  }
+  const response = await fetch(
+    `${apiBaseUrl}/api/v1/problems/${encodeURIComponent(slugOrId)}`,
+    {
+      method: 'GET',
+      headers,
+      signal,
+    },
+  );
+  return parseJsonOrThrow<WorkspaceProblemBundle>(response);
+}
+
+export async function runWorkspaceSampleViaSubmit(
+  idToken: string,
+  tenantId: string,
+  request: SampleRunRequest,
+): Promise<SampleRunResult> {
+  const created = await submitWorkspaceCode(idToken, tenantId, {
+    problemId: request.problemId,
+    problemVersionId: request.problemVersionId,
+    languageId: request.languageId,
+    sourceCode: request.sourceCode,
+  });
+  return {
+    status: created.submission.status,
+    verdict: created.submission.verdict,
+    compileOutput: created.submission.compileOutput,
+    executionTimeMs: created.submission.executionTimeMs,
+    memoryUsedKb: created.submission.memoryUsedKb,
+    passedCount: created.submission.passedTestCount,
+    totalCount: created.submission.totalTestCount,
+  };
 }
 
 export async function submitWorkspaceCode(

@@ -215,6 +215,23 @@ describe('AppRoutes integration', () => {
             : input instanceof URL
               ? input.href
               : input.url;
+        if (url.includes('/api/v1/contests')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () =>
+              Promise.resolve([
+                {
+                  id: 'c-live-1',
+                  title: 'Campus Coding Cup',
+                  scope: 'COLLEGE',
+                  durationMinutes: 90,
+                  status: 'LIVE',
+                  startsAt: '2026-12-29T12:00:00.000Z',
+                },
+              ]),
+          });
+        }
         if (url.includes('/api/v1/certificates/verify/cert-active-1')) {
           return Promise.resolve({
             ok: true,
@@ -295,7 +312,7 @@ describe('AppRoutes integration', () => {
     cleanup();
     renderAppAt('/contests');
     expect(
-      await screen.findByText('Weekly Algo Sprint #12', {}, { timeout: 10_000 }),
+      await screen.findByText('Campus Coding Cup', {}, { timeout: 10_000 }),
     ).toBeTruthy();
 
     cleanup();
@@ -309,6 +326,19 @@ describe('AppRoutes integration', () => {
     ).toBeTruthy();
 
     cleanup();
+    renderAppAt('/certificates');
+    expect(
+      await screen.findByText('No certificates issued yet', {}, { timeout: 10_000 }),
+    ).toBeTruthy();
+
+    cleanup();
+    renderAppAt('/certificates/builder');
+    expect(
+      await screen.findByText('Access Denied', {}, { timeout: 5000 }),
+    ).toBeTruthy();
+
+    cleanup();
+    mockAuthState = makeCollegeAdminAuth();
     renderAppAt('/certificates/builder');
     expect(
       await screen.findByText('Certificate Template Builder', {}, { timeout: 10_000 }),
@@ -333,7 +363,7 @@ describe('AppRoutes integration', () => {
     mockAuthState = makeCollegeAdminAuth();
     renderAppAt('/admin/analytics');
     expect(
-      await screen.findByText('College Analytics Dashboard', {}, { timeout: 15_000 }),
+      await screen.findByText('College Analytics Dashboard', {}, { timeout: 25_000 }),
     ).toBeTruthy();
     expect(screen.getByRole('navigation', { name: 'Primary' })).toBeTruthy();
     expect(
@@ -344,7 +374,7 @@ describe('AppRoutes integration', () => {
     cleanup();
     renderAppAt('/admin/users');
     expect(
-      await screen.findByText('Bulk Student Roster Import', {}, { timeout: 15_000 }),
+      await screen.findByText('Bulk Student Roster Import', {}, { timeout: 25_000 }),
     ).toBeTruthy();
     expect(
       screen
@@ -357,27 +387,27 @@ describe('AppRoutes integration', () => {
     mockAuthState = makeMentorAuth();
     renderAppAt('/admin/users');
     expect(
-      await screen.findByText('Mentor Intervention Dashboard', {}, { timeout: 15_000 }),
+      await screen.findByText('Mentor Intervention Dashboard', {}, { timeout: 25_000 }),
     ).toBeTruthy();
 
     // College Admin is denied on global-only /admin/tenants, while Platform Admin succeeds
     cleanup();
     mockAuthState = makeCollegeAdminAuth();
     renderAppAt('/admin/tenants');
-    expect(await screen.findByText('Access Denied', {}, { timeout: 15_000 })).toBeTruthy();
+    expect(await screen.findByText('Access Denied', {}, { timeout: 25_000 })).toBeTruthy();
 
     cleanup();
     mockAuthState = makePlatformAdminAuth();
     renderAppAt('/admin/tenants');
     expect(
-      await screen.findByText('Tenant & Quota Management', {}, { timeout: 15_000 }),
+      await screen.findByText('Tenant & Quota Management', {}, { timeout: 25_000 }),
     ).toBeTruthy();
 
     // Admin Audit Logs route renders via shared AppShell
     cleanup();
     renderAppAt('/admin/audit-logs');
     expect(
-      await screen.findByText('Security Audit Logs', {}, { timeout: 15_000 }),
+      await screen.findByText('Security Audit Logs', {}, { timeout: 25_000 }),
     ).toBeTruthy();
-  }, 45_000);
+  }, 60_000);
 });

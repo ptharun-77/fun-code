@@ -46,9 +46,10 @@ const PublicVerifyCertificateRoute = lazyRoute(
 const StudentDashboardRoute = lazyRoute(
   () => import('./features/student-dashboard/StudentDashboardPage'),
 );
-const CodingWorkspaceRoute = lazyRoute(
-  () => import('./features/workspace/CodingWorkspacePage'),
-);
+const CodingWorkspaceRoute = lazyRoute(async () => {
+  const m = await import('./routes/FeatureRouteWrappers');
+  return { default: m.CodingWorkspaceRouteView };
+});
 const AiCoachRoute = lazyRoute(async () => {
   const m = await import('./routes/FeatureRouteWrappers');
   return { default: m.AiCoachRouteView };
@@ -58,12 +59,16 @@ const AssignmentsRoute = lazyRoute(async () => {
   return { default: m.AssignmentsRouteView };
 });
 const ContestsRoute = lazyRoute(async () => {
-  const m = await import('./features/contests/ContestsPage');
-  return { default: m.ContestsPage };
+  const m = await import('./routes/FeatureRouteWrappers');
+  return { default: m.ContestsRouteView };
 });
 const LeaderboardRoute = lazyRoute(async () => {
   const m = await import('./routes/FeatureRouteWrappers');
   return { default: m.LeaderboardRouteView };
+});
+const MyCertificatesRoute = lazyRoute(async () => {
+  const m = await import('./routes/FeatureRouteWrappers');
+  return { default: m.MyCertificatesRouteView };
 });
 const CertificateBuilderRoute = lazyRoute(async () => {
   const m = await import('./routes/FeatureRouteWrappers');
@@ -72,9 +77,10 @@ const CertificateBuilderRoute = lazyRoute(async () => {
 const ProfileRoute = lazyRoute(
   () => import('./features/profile/ProfilePage'),
 );
-const SettingsRoute = lazyRoute(
-  () => import('./features/profile/SettingsPage'),
-);
+const SettingsRoute = lazyRoute(async () => {
+  const m = await import('./routes/FeatureRouteWrappers');
+  return { default: m.SettingsRouteView };
+});
 const AdminDashboardRoute = lazyRoute(
   () => import('./features/admin/AdminDashboardPage'),
 );
@@ -267,16 +273,23 @@ export function AppRoutes(): ReactElement {
           path="/certificates"
           element={
             <AuthenticatedRoute>
-              <CertificateBuilderRoute />
+              <MyCertificatesRoute />
             </AuthenticatedRoute>
           }
         />
         <Route
           path="/certificates/builder"
           element={
-            <AuthenticatedRoute>
+            <ActiveRoleGuard
+              allowedRoles={[
+                Role.SUPER_ADMIN,
+                Role.PLATFORM_ADMIN,
+                Role.COLLEGE_ADMIN,
+                Role.COLLEGE_COORDINATOR,
+              ]}
+            >
               <CertificateBuilderRoute />
-            </AuthenticatedRoute>
+            </ActiveRoleGuard>
           }
         />
         <Route

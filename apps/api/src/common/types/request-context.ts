@@ -6,6 +6,8 @@ export interface VerifiedAuthContext {
   email: string;
   displayName: string;
   accountStatus: AccountStatus;
+  emailVerified?: boolean;
+  isProvisioned?: boolean;
   globalRole?: Role;
   defaultTenantId?: string;
 }

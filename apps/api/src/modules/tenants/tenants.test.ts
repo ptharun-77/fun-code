@@ -177,11 +177,11 @@ describe('TenantsService & TenantQuotaService', () => {
         }),
         doc: () => ({
           set: vi.fn().mockResolvedValue(undefined),
-          collection: () => ({
+          collection: (sub: string) => ({
             doc: () => ({
               get: () => Promise.resolve({ exists: false }),
               set: (payload: Record<string, unknown>) => {
-                if (name === 'tenants') {
+                if (name === 'tenants' && sub === 'memberships') {
                   membershipWrites.push(payload);
                 }
                 return Promise.resolve();

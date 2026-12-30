@@ -75,3 +75,68 @@ export async function revokeUserSessions(
 
   return parseJsonOrThrow<{ revoked: boolean }>(response);
 }
+
+export async function updateUserSettings(
+  idToken: string,
+  tenantId: string | undefined,
+  body: Record<string, unknown>,
+): Promise<unknown> {
+  const { apiBaseUrl } = getWebEnv();
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${idToken}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (tenantId) {
+    headers['x-tenant-id'] = tenantId;
+  }
+  const response = await fetch(`${apiBaseUrl}/api/v1/me`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(body),
+  });
+  return parseJsonOrThrow(response);
+}
+
+export interface BackendNotificationPreferences {
+  inAppEnabled: boolean;
+  emailEnabled: boolean;
+  contestUpdates: boolean;
+  assignmentReminders: boolean;
+  certificateIssued: boolean;
+}
+
+export async function fetchNotificationPreferences(
+  idToken: string,
+  tenantId: string,
+): Promise<BackendNotificationPreferences> {
+  const { apiBaseUrl } = getWebEnv();
+  const response = await fetch(`${apiBaseUrl}/api/v1/notifications/preferences`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'x-tenant-id': tenantId,
+      Accept: 'application/json',
+    },
+  });
+  return parseJsonOrThrow<BackendNotificationPreferences>(response);
+}
+
+export async function updateNotificationPreferences(
+  idToken: string,
+  tenantId: string,
+  prefs: BackendNotificationPreferences,
+): Promise<unknown> {
+  const { apiBaseUrl } = getWebEnv();
+  const response = await fetch(`${apiBaseUrl}/api/v1/notifications/preferences`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'x-tenant-id': tenantId,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(prefs),
+  });
+  return parseJsonOrThrow(response);
+}

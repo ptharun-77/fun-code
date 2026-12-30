@@ -19,6 +19,7 @@ export const REQUIRE_TENANT_KEY = 'require_tenant_context';
 export const ALLOW_GLOBAL_ROLES_KEY = 'allow_global_roles';
 export const ALLOW_INACTIVE_TENANT_FOR_GLOBAL_KEY =
   'allow_inactive_tenant_for_global_roles';
+export const ALLOW_UNPROVISIONED_AUTH_KEY = 'allow_unprovisioned_auth';
 
 export const Public = (): MethodDecorator & ClassDecorator =>
   SetMetadata(IS_PUBLIC_KEY, true);
@@ -45,6 +46,9 @@ export const AllowGlobalRoles = (
 
 export const AllowInactiveTenantForGlobalRoles = (): MethodDecorator &
   ClassDecorator => SetMetadata(ALLOW_INACTIVE_TENANT_FOR_GLOBAL_KEY, true);
+
+export const AllowUnprovisionedAuth = (): MethodDecorator & ClassDecorator =>
+  SetMetadata(ALLOW_UNPROVISIONED_AUTH_KEY, true);
 
 export const CurrentAuth = createParamDecorator(
   (_data: unknown, ctx: ExecutionContext): VerifiedAuthContext | undefined => {
