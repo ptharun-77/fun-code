@@ -3,7 +3,9 @@ import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
-import { getApiEnv } from './config/env';
+import { getApiEnv, loadApiEnvFile } from './config/env';
+
+loadApiEnvFile();
 
 async function bootstrap(): Promise<void> {
   const env = getApiEnv();
