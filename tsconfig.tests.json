@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "extends": "./packages/config/tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true,
+    "noEmit": true,
+    "typeRoots": ["./node_modules/@types", "./apps/api/node_modules/@types"],
+    "types": ["node"],
+    "paths": {
+      "@fun-code/contracts": ["./packages/contracts/src/index.ts"],
+      "@fun-code/validation": ["./packages/validation/src/index.ts"],
+      "@fun-code/ui": ["./packages/ui/src/index.ts"],
+      "@nestjs/*": ["./apps/api/node_modules/@nestjs/*"],
+      "firebase-admin": ["./apps/api/node_modules/firebase-admin/lib/index.d.ts"],
+      "firebase-admin/*": ["./apps/api/node_modules/firebase-admin/lib/*"],
+      "socket.io": ["./apps/api/node_modules/socket.io/dist/index.d.ts"],
+      "ioredis": ["./apps/api/node_modules/ioredis/built/index.d.ts"],
+      "zod": ["./apps/api/node_modules/zod/index.d.ts"],
+      "express": ["./apps/api/node_modules/@types/express/index.d.ts"]
+    }
+  },
+  "include": [
+    "playwright.config.ts",
+    "vitest.security.config.ts",
+    "tests/**/*.ts"
+  ]
+}
