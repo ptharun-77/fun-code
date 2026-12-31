@@ -5,6 +5,11 @@ on:
     branches:
       - dev
       - main
+  push:
+    branches:
+      - dev
+      - main
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -12,7 +17,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Install, Lint, Typecheck & Test
+    name: Install, Lint, Typecheck, Build & Unit Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -29,16 +34,110 @@ jobs:
           cache: 'pnpm'
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Lint
         run: pnpm lint
 
-      - name: Typecheck
+      - name: Typecheck workspaces
         run: pnpm typecheck
+
+      - name: Typecheck QA test suites
+        run: pnpm typecheck:tests
 
       - name: Build
         run: pnpm build
 
-      - name: Run Vitest
+      - name: Run unit & integration tests
         run: pnpm test
+
+  security:
+    name: Security & Docker Sandbox Adversarial Suite
+    runs-on: ubuntu-latest
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Pull judge sandbox runtime image
+        run: docker pull python:3.12-alpine
+
+      - name: Run security suite
+        run: pnpm test:security
+
+  e2e:
+    name: Playwright E2E Core Flows
+    runs-on: ubuntu-latest
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run Playwright E2E suite
+        run: pnpm test:e2e
+
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e-diagnostics
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+
+  load-smoke:
+    name: k6 Load Smoke Validation
+    runs-on: ubuntu-latest
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Setup k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Run k6 smoke load validation
+        run: pnpm test:load:smoke

@@ -73,12 +73,11 @@ export function StudentDashboardContent({
         ),
       ]);
 
+    const unwrapList = <T,>(val: T[] | { items?: T[] } | undefined): T[] =>
+      Array.isArray(val) ? val : Array.isArray(val?.items) ? val.items : [];
+
     const submissions =
-      subRes.status === 'fulfilled'
-        ? Array.isArray(subRes.value)
-          ? subRes.value
-          : subRes.value.items
-        : undefined;
+      subRes.status === 'fulfilled' ? unwrapList(subRes.value) : undefined;
     const skills =
       s360Res.status === 'fulfilled' && Array.isArray(s360Res.value.skills)
         ? s360Res.value.skills
@@ -92,10 +91,19 @@ export function StudentDashboardContent({
       contestRes.status === 'rejected';
 
     setLiveData({
-      assignments: assignRes.status === 'fulfilled' ? assignRes.value : [],
+      assignments:
+        assignRes.status === 'fulfilled'
+          ? unwrapList(assignRes.value as Assignment[] | { items?: Assignment[] })
+          : [],
       submissions: submissions ?? [],
-      contests: contestRes.status === 'fulfilled' ? contestRes.value : [],
-      certificates: certRes.status === 'fulfilled' ? certRes.value : [],
+      contests:
+        contestRes.status === 'fulfilled'
+          ? unwrapList(contestRes.value as Contest[] | { items?: Contest[] })
+          : [],
+      certificates:
+        certRes.status === 'fulfilled'
+          ? unwrapList(certRes.value as Certificate[] | { items?: Certificate[] })
+          : [],
       skills: skills ?? [],
       isLoading: false,
       error: allFailed
