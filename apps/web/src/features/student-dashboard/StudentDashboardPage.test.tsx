@@ -267,4 +267,53 @@ describe('StudentDashboardPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(refreshProfile).toHaveBeenCalledTimes(1);
   });
+
+  it('normalizes wrapped { items: [...] } API payloads without crashing dashboard sections', async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (url.includes('/api/v1/students/')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              skills: [{ skillId: 'sk-1', skillName: 'Graphs' }],
+            }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ items: [] }),
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    mockUseAuth.mockReturnValue(
+      makeAuthState({
+        firebaseUser: {
+          uid: 'uid-1',
+          getIdToken: vi.fn().mockResolvedValue('mock-jwt-token'),
+        } as unknown as FirebaseUser,
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <StudentDashboardPage />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText('No active assignments yet'),
+    ).toBeTruthy();
+    expect(screen.getByText('Graphs')).toBeTruthy();
+
+    vi.unstubAllGlobals();
+  });
 });
